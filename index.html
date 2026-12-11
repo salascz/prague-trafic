@@ -69,13 +69,17 @@
         </div>
       </div>
 
-      <div class="group">
-        <label class="field">
-          <span class="label">Journeys</span>
-          <textarea id="journeys-json" rows="12" spellcheck="false"></textarea>
-        </label>
-        <p class="help">Each leg has <code>from</code> and <code>to</code> (PID stop names), and optionally
-          <code>routes</code> (e.g. <code>["7"]</code>) and <code>transferMinutes</code>. Direction is worked out automatically.</p>
+      <div class="group journeys-group">
+        <span class="label">Journeys</span>
+        <p class="help top">Each leg is one ride: where you get on and where you get off. Leave Lines empty to
+          take any line that goes there; the direction is worked out automatically.</p>
+        <div id="journey-editor"></div>
+        <details id="journeys-text" class="advanced">
+          <summary>Edit as text</summary>
+          <textarea id="journeys-json" rows="12" spellcheck="false" aria-label="Journeys as JSON"></textarea>
+          <p class="help">Each leg has <code>from</code> and <code>to</code> (PID stop names), and optionally
+            <code>routes</code> (e.g. <code>["7"]</code>) and <code>transferMinutes</code>.</p>
+        </details>
         <button type="button" id="reset-journeys" class="text-btn">Reset to default journeys</button>
       </div>
 
