@@ -3,10 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0b1d33">
+  <meta name="theme-color" content="#f4f5f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Odjezdy">
   <title>Odjezdy</title>
   <link rel="manifest" href="manifest.webmanifest">
@@ -16,67 +17,73 @@
   <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
-  <header class="top">
-    <nav id="journeys" class="tabs" aria-label="Journeys"></nav>
-    <button id="open-settings" class="icon-btn" aria-label="Settings" title="Settings">⚙︎</button>
-  </header>
+  <div class="app">
+    <header class="appbar">
+      <div id="journeys" class="segmented" role="tablist" aria-label="Journey"></div>
+      <button id="open-settings" class="icon-btn" aria-label="Settings" title="Settings"></button>
+    </header>
 
-  <div id="banner" class="banner" hidden></div>
+    <div id="status" class="status"></div>
+    <div id="notices" class="notices"></div>
+    <div id="legs" class="from" aria-label="Start from"></div>
 
-  <section class="context">
-    <div id="legs" class="legs" aria-label="Start at"></div>
-    <div id="location" class="muted small"></div>
-  </section>
+    <main id="trip" aria-live="polite"></main>
 
-  <main id="cards" class="cards" aria-live="polite"></main>
+    <section class="map-card">
+      <button id="toggle-map" class="map-toggle"></button>
+      <div id="map" class="map" hidden></div>
+    </section>
 
-  <section class="map-section">
-    <button id="toggle-map" class="link-btn">Show map</button>
-    <div id="map" class="map" hidden></div>
-  </section>
+    <p class="credits">Data: PID / Golemio · Map: OpenStreetMap</p>
+  </div>
 
-  <footer class="foot muted small">
-    <span id="updated"></span>
-    <button id="refresh" class="link-btn">Refresh</button>
-  </footer>
+  <aside id="vehicle-sheet" class="sheet" hidden aria-label="Vehicle details"></aside>
 
   <dialog id="settings">
     <form method="dialog" id="settings-form">
-      <h2>Settings</h2>
-
-      <label class="field">
-        <span>Golemio API key</span>
-        <input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="paste the key here">
-        <small class="muted">Stored only on this device. Get a free key at
-          <a href="https://api.golemio.cz/api-keys/" target="_blank" rel="noopener">api.golemio.cz</a>.
-          Without a key the app shows demo data.</small>
-      </label>
-
-      <label class="check">
-        <input id="use-location" type="checkbox"> Use my location for walking times
-      </label>
-
-      <div class="row">
-        <label class="field"><span>Walking speed (km/h)</span>
-          <input id="walk-speed" type="number" min="2" max="8" step="0.1" inputmode="decimal"></label>
-        <label class="field"><span>Detour factor</span>
-          <input id="walk-detour" type="number" min="1" max="2" step="0.05" inputmode="decimal"></label>
+      <div class="dialog-head">
+        <h2>Settings</h2>
+        <button value="cancel" class="icon-btn" id="close-settings" aria-label="Close" formnovalidate></button>
       </div>
 
-      <label class="field">
-        <span>Journeys (JSON)</span>
-        <textarea id="journeys-json" rows="14" spellcheck="false"></textarea>
-        <small class="muted">Each leg: <code>from</code>, <code>to</code> (PID stop names), optional
-          <code>routes</code> (e.g. <code>["7"]</code>) and <code>transferMinutes</code> (fixed walk before the leg).
-          Direction is worked out automatically.</small>
-      </label>
-      <p id="settings-errors" class="error small" hidden></p>
+      <div class="group">
+        <label class="field">
+          <span class="label">Golemio API key</span>
+          <input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your key">
+        </label>
+        <p class="help">Stored only on this device. Get a free key at
+          <a href="https://api.golemio.cz/api-keys/" target="_blank" rel="noopener">api.golemio.cz</a>.
+          Without a key the app shows demo data.</p>
+      </div>
+
+      <div class="group">
+        <label class="switch-row">
+          <span>Use my location for walking times</span>
+          <input id="use-location" type="checkbox" role="switch">
+        </label>
+        <div class="row">
+          <label class="field"><span class="label">Walking speed, km/h</span>
+            <input id="walk-speed" type="number" min="2" max="8" step="0.1" inputmode="decimal"></label>
+          <label class="field"><span class="label">Detour factor</span>
+            <input id="walk-detour" type="number" min="1" max="2" step="0.05" inputmode="decimal"></label>
+        </div>
+      </div>
+
+      <div class="group">
+        <label class="field">
+          <span class="label">Journeys</span>
+          <textarea id="journeys-json" rows="12" spellcheck="false"></textarea>
+        </label>
+        <p class="help">Each leg has <code>from</code> and <code>to</code> (PID stop names), and optionally
+          <code>routes</code> (e.g. <code>["7"]</code>) and <code>transferMinutes</code>. Direction is worked out automatically.</p>
+        <button type="button" id="reset-journeys" class="text-btn">Reset to default journeys</button>
+      </div>
+
+      <p id="settings-errors" class="form-error" hidden></p>
 
       <div class="actions">
-        <button type="button" id="reset-journeys" class="link-btn">Reset journeys</button>
-        <span class="spacer"></span>
-        <button value="cancel" formnovalidate>Cancel</button>
-        <button type="button" id="save-settings" class="primary">Save</button>
+        <button value="cancel" class="btn" formnovalidate>Cancel</button>
+        <button type="button" id="save-settings" class="btn btn-primary">Save</button>
       </div>
     </form>
   </dialog>

@@ -77,3 +77,23 @@ export async function fetchVehicles(routes, boundingBox, { apiKey, signal }) {
   if (!res.ok) throw new ApiError(`Vehicle positions unavailable (HTTP ${res.status}).`, res.status);
   return res.json();
 }
+
+/** Details of one vehicle: descriptor, stop times with live predictions, route shape. */
+export async function fetchVehicleDetail(vehicleId, { apiKey, signal }) {
+  if (!apiKey) throw new ApiError("No API key set. Add it in Settings.", 401);
+  const params = new URLSearchParams();
+  for (const s of ["info", "stop_times", "shapes", "vehicle_descriptor"]) params.append("scopes", s);
+  let res;
+  try {
+    res = await fetch(`${VEHICLES}/${encodeURIComponent(vehicleId)}?${params}`, {
+      headers: { "X-Access-Token": apiKey, Accept: "application/json" },
+      signal,
+    });
+  } catch (e) {
+    if (e.name === "AbortError") throw e;
+    throw new ApiError("Network error while loading vehicle details.", 0);
+  }
+  if (res.status === 404) throw new ApiError("This vehicle is no longer tracked.", 404);
+  if (!res.ok) throw new ApiError(`Vehicle details unavailable (HTTP ${res.status}).`, res.status);
+  return res.json();
+}

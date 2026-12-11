@@ -120,3 +120,59 @@ export function demoVehicles(now = Date.now()) {
   }
   return { type: "FeatureCollection", features };
 }
+
+const DEMO_FLEET = {
+  0: { vehicle_type: "Škoda 15T ForCity Alfa", operator: "Dopravní podnik hl. m. Prahy", is_wheelchair_accessible: true, is_air_conditioned: true, has_usb_chargers: false },
+  2: { vehicle_type: "Škoda 471 CityElefant", operator: "České dráhy", is_wheelchair_accessible: true, is_air_conditioned: true, has_usb_chargers: true },
+};
+
+const hms = (ms) => new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Prague", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(new Date(ms));
+
+/** Made-up details for a demo vehicle, shaped like /v2/public/vehiclepositions/{vehicleId}. */
+export function demoVehicleDetail(vehicleId, now = Date.now()) {
+  const feature = demoVehicles(now).features.find((f) => f.properties.vehicle_id === vehicleId);
+  if (!feature) return null;
+  const p = feature.properties;
+  const line = LINES.find((l) => p.gtfs_trip_id.startsWith(`demo_${l.route}_${l.headsign}_`));
+  const start = Number(p.gtfs_trip_id.split("_").at(-1));
+  const delay = delayFor(start + line.phase * 7) ?? 0;
+  const dayStart = new Date(now);
+  dayStart.setHours(0, 0, 0, 0);
+  const base = dayStart.getTime() + start * 60_000;
+  const [lon, lat] = feature.geometry.coordinates;
+  const first = STOPS[line.calls[0][0]];
+  const before = base + delay * 1000 > now; // still approaching the first listed stop
+  // One made-up stop before the first real one, so the panel has something behind it.
+  const origin = { stop_name: "Předchozí zastávka", stop_lat: 2 * lat - first.stop_lat, stop_lon: 2 * lon - first.stop_lon };
+  const calls = [[origin, -3], ...line.calls.map(([id, off]) => [STOPS[id], off])];
+  const stopTimes = calls.map(([s, off], i) => {
+    const sched = base + off * 60_000;
+    return {
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [s.stop_lon, s.stop_lat] },
+      properties: {
+        stop_name: s.stop_name,
+        stop_sequence: i + 1,
+        shape_dist_traveled: i,
+        arrival_time: hms(sched),
+        realtime_arrival_time: hms(sched + delay * 1000),
+      },
+    };
+  });
+  return {
+    gtfs_trip_id: p.gtfs_trip_id,
+    route_type: p.route_type,
+    route_short_name: line.route,
+    trip_headsign: line.headsign,
+    geometry: feature.geometry,
+    bearing: p.bearing,
+    delay,
+    state_position: "on_track",
+    last_stop_sequence: before ? 1 : 2,
+    shape_dist_traveled: before ? 0.5 : 1.5,
+    origin_timestamp: new Date(now - 8000).toISOString(),
+    stop_times: { type: "FeatureCollection", features: stopTimes },
+    shapes: { type: "FeatureCollection", features: stopTimes.map((f) => ({ type: "Feature", geometry: f.geometry, properties: { shape_dist_traveled: f.properties.shape_dist_traveled } })) },
+    vehicle_descriptor: { ...DEMO_FLEET[line.type], vehicle_registration_number: String(9200 + (start % 97)) },
+  };
+}

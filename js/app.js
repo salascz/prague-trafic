@@ -1,8 +1,7 @@
 // UI: wires location, data refresh and rendering together.
 
-import { fetchBoards, fetchVehicles, ApiError } from "./api.js";
-import { demoBoard, demoVehicles } from "./demo.js";
-import { normalizeVehicles, boundingBox, tripsOfInterest, classifyVehicles } from "./vehicles.js";
+import { fetchBoards, fetchVehicles, fetchVehicleDetail, ApiError } from "./api.js";
+import { demoBoard, demoVehicles, demoVehicleDetail } from "./demo.js";
 import {
   normalizeBoard,
   mergeStops,
@@ -13,6 +12,14 @@ import {
   validateJourneys,
 } from "./planner.js";
 import {
+  normalizeVehicles,
+  normalizeVehicleDetail,
+  boundingBox,
+  tripsOfInterest,
+  classifyVehicles,
+  departedTrips,
+} from "./vehicles.js";
+import {
   loadJourneys,
   saveJourneys,
   loadSettings,
@@ -21,28 +28,24 @@ import {
   saveLastJourney,
   DEFAULT_JOURNEYS,
 } from "./config.js";
-import { showMap, updateMap, updateVehicles } from "./map.js";
+import { showMap, mapReady, updateMap, updateVehicles, showVehicleRoute, clearVehicleRoute, panTo } from "./map.js";
+import { icon } from "./icons.js";
+import { lineColor, typeLabel } from "./lines.js";
 
 const $ = (id) => document.getElementById(id);
-
-// Replace content only when it changed: rebuilding buttons every second would
-// swallow taps on iPhone (the element is replaced between touchstart and click).
-function setHtml(el, html) {
-  if (el.dataset.html !== html) {
-    el.innerHTML = html;
-    el.dataset.html = html;
-  }
-}
 const FORCE_DEMO = new URLSearchParams(location.search).has("demo");
 
 // A start leg is picked automatically only if its stop is this close (metres).
 const AUTO_LEG_MAX_M = 2500;
-// Two journeys whose nearest stops are within this many metres of each other are a tie:
+// Journeys whose nearest stops are within this many metres of each other tie:
 // keep the last one used (for example at Vršovice, where both journeys change).
 const JOURNEY_TIE_M = 300;
 // After this long in the background, the app re-picks journey and leg on return.
 const NEW_SESSION_MS = 5 * 60_000;
 const STALE_MS = 2 * 60_000;
+const MAX_CONNECTIONS = 6;
+// Rough average speeds (m/min) to spot a vehicle that cannot make its departure time.
+const SPEED_M_PER_MIN = { 0: 300, 1: 600, 2: 1000, 3: 350 };
 
 const state = {
   journeys: loadJourneys(),
@@ -57,8 +60,10 @@ const state = {
   loading: false,
   retryAt: 0,
   hiddenAt: null,
-  mapOpen: false,
+  mapOpen: localStorage.getItem("pt.mapOpen") === "1",
   vehicles: null,
+  selectedTrip: null, // first ride's trip id of the connection being shown
+  sheet: null, // { vehicleId, loading, detail, error }
 };
 
 state.journeyId = state.journeys.some((j) => j.id === loadLastJourney()) ? loadLastJourney() : state.journeys[0].id;
@@ -68,6 +73,15 @@ const journey = () => state.journeys.find((j) => j.id === state.journeyId) ?? st
 const stops = () => (state.boards ? mergeStops(state.boards.departures, state.boards.arrivals) : new Map());
 const usablePosition = () =>
   state.settings.useLocation && state.position && (state.position.accuracy ?? 0) < 1000 ? state.position : null;
+
+// Replace content only when it changed: rebuilding buttons every second would
+// swallow taps on iPhone (the element is replaced between touchstart and click).
+function setHtml(el, html) {
+  if (el.dataset.html !== html) {
+    el.innerHTML = html;
+    el.dataset.html = html;
+  }
+}
 
 // ---------- formatting ----------
 
@@ -84,23 +98,26 @@ function fmtCountdown(ms) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
+const fmtMeters = (m) => (m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m / 10) * 10} m`);
+const fmtAgo = (ms) => {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 60 ? `${s} s ago` : `${Math.round(s / 60)} min ago`;
+};
+
 function fmtDelay(entry) {
   if (entry.canceled) return `<span class="delay very-late">cancelled</span>`;
   if (entry.delaySec == null) return `<span class="delay unknown">sched.</span>`;
   const min = Math.round(entry.delaySec / 60);
-  if (min <= 0 && entry.delaySec > -60) return `<span class="delay on-time">on time</span>`;
-  if (min < 0) return `<span class="delay on-time">${min}</span>`;
+  if (min <= 0) return `<span class="delay on-time">${min < 0 ? `${min}` : "on time"}</span>`;
   return `<span class="delay ${min >= 5 ? "very-late" : "late"}">+${min}</span>`;
 }
 
-const fmtMeters = (m) => (m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m / 10) * 10} m`);
+const platformText = (platform, routeType) => (!platform ? "" : routeType === 2 ? `track ${platform}` : `platform ${platform}`);
 
-function stopLabel(entryOrStop) {
-  const name = entryOrStop.stopName ?? entryOrStop.name ?? "";
-  const p = entryOrStop.platform;
-  if (!p) return name;
-  return entryOrStop.routeType === 2 ? `${name}, track ${p}` : `${name} ${p}`;
-}
+const lineStyle = (type, route) => {
+  const { bg, fg } = lineColor(type, route);
+  return `--line:${bg};--line-fg:${fg}`;
+};
 
 // ---------- data ----------
 
@@ -120,7 +137,7 @@ let inflight = null;
 async function refresh() {
   if (state.loading) return;
   state.loading = true;
-  renderFooter();
+  render();
   const { from, to } = allNames();
   const now = Date.now();
   try {
@@ -153,7 +170,6 @@ async function refresh() {
       demo: isDemo(),
       unknownNames: [...from, ...to].filter((n) => !known.has(n)),
       truncated: [...new Set([...(depRaw.truncated ?? []), ...(arrRaw.truncated ?? [])])],
-      counts: { departures: depRaw.counts, arrivals: arrRaw.counts },
     };
     state.error = null;
     state.retryAt = 0;
@@ -168,15 +184,18 @@ async function refresh() {
     state.loading = false;
     render();
   }
-  if (state.boards && !state.error) refreshVehicles();
+  if (state.boards && !state.error) {
+    await refreshVehicles();
+    if (state.sheet) loadSheet(state.sheet.vehicleId, { quiet: true });
+  }
 }
 
-// Vehicles of the lines on the cards, in an area around all journey stops.
-// Positions come from the same refresh cycle; a failure here never blocks departures.
+// Vehicles of the lines in the plan, in an area around all journey stops.
+// A failure here never blocks departures.
 async function refreshVehicles() {
-  const routes = [
-    ...new Set((lastPlan?.itineraries ?? []).flatMap((it) => it.steps.filter((s) => s.type === "ride").map((s) => s.dep.route))),
-  ];
+  if (!state.boards) return;
+  const plan = computePlan();
+  const routes = [...new Set(plan.optionsPerLeg.flat().map((o) => o.dep.route))];
   if (!routes.length) {
     state.vehicles = null;
     return;
@@ -188,7 +207,7 @@ async function refreshVehicles() {
       const points = [...stops().values(), usablePosition()].filter(Boolean);
       geo = await fetchVehicles(routes, boundingBox(points, 6000), { apiKey: state.settings.apiKey });
     }
-    state.vehicles = { list: normalizeVehicles(geo).filter((v) => routes.includes(v.route)), fetchedAt: Date.now(), error: null };
+    state.vehicles = { list: normalizeVehicles(geo).filter((v) => routes.includes(v.route)), fetchedAt: Date.now() };
   } catch (e) {
     if (e.name === "AbortError") return;
     state.vehicles = { list: [], fetchedAt: Date.now(), error: e.message };
@@ -203,7 +222,7 @@ function dueForRefresh() {
   return !state.boards || now - state.boards.fetchedAt >= state.settings.refreshSeconds * 1000;
 }
 
-// ---------- journey and leg selection ----------
+// ---------- journey, leg and plan ----------
 
 function autoSelectJourney() {
   if (state.autoChosen || !state.boards) return;
@@ -217,10 +236,11 @@ function autoSelectJourney() {
   if (!ranked.length) return;
   state.autoChosen = true;
   const [best, second] = ranked;
-  if (second && second.near.meters - best.near.meters < JOURNEY_TIE_M) return; // tie: keep the current one
+  if (second && second.near.meters - best.near.meters < JOURNEY_TIE_M) return;
   if (best.j.id !== state.journeyId) {
     state.journeyId = best.j.id;
     state.pinnedLeg = null;
+    state.selectedTrip = null;
   }
 }
 
@@ -232,6 +252,27 @@ function startLeg() {
   return { index: 0, auto: false };
 }
 
+function computePlan(start = startLeg()) {
+  const j = journey();
+  const leg = j.legs[start.index];
+  const gone = state.vehicles ? departedTrips(state.vehicles.list, state.boards.departures, stops()) : null;
+  return planJourney({
+    journey: j,
+    startLeg: start.index,
+    now: Date.now(),
+    position: usablePosition(),
+    firstWalkMinutes: Number.isFinite(leg.walkMinutes) ? leg.walkMinutes : null,
+    departures: state.boards.departures,
+    arrivals: state.boards.arrivals,
+    walking: state.settings.walking,
+    max: MAX_CONNECTIONS,
+    graceMs: 60_000,
+    excludeTrips: gone,
+  });
+}
+
+const firstRide = (it) => it.steps.find((s) => s.type === "ride");
+
 // ---------- location ----------
 
 let watchId = null;
@@ -239,7 +280,7 @@ let watchId = null;
 function startLocation() {
   if (!state.settings.useLocation || watchId != null) return;
   if (!("geolocation" in navigator)) {
-    state.locationError = "This browser has no location service.";
+    state.locationError = "No location service";
     return;
   }
   watchId = navigator.geolocation.watchPosition(
@@ -250,10 +291,7 @@ function startLocation() {
       render();
     },
     (err) => {
-      state.locationError =
-        err.code === err.PERMISSION_DENIED
-          ? "Location is not allowed. On iPhone: Settings → Privacy → Location Services → Safari Websites."
-          : "Location unavailable right now.";
+      state.locationError = err.code === err.PERMISSION_DENIED ? "Location not allowed" : "Location unavailable";
       render();
     },
     { enableHighAccuracy: true, maximumAge: 10_000, timeout: 20_000 },
@@ -265,226 +303,400 @@ function stopLocation() {
   watchId = null;
 }
 
-// ---------- rendering ----------
+// ---------- rendering: header, status, notices ----------
 
 function renderTabs() {
-  setHtml($("journeys"), state.journeys
-    .map(
-      (j) =>
-        `<button class="tab" role="tab" data-id="${esc(j.id)}" aria-selected="${j.id === state.journeyId}">${esc(j.name)}</button>`,
-    )
-    .join(""));
-}
-
-function renderBanner() {
-  const parts = [];
-  let cls = "";
-  if (state.error) {
-    parts.push(esc(state.error));
-    cls = "error";
-  }
-  if (state.boards?.unknownNames?.length) {
-    parts.push(`Unknown stop names: ${state.boards.unknownNames.map(esc).join(", ")}. Check them in Settings.`);
-    cls ||= "error";
-  }
-  if (state.boards?.truncated?.length) {
-    parts.push(`Some later departures may be missing (too many at ${state.boards.truncated.map(esc).join(", ")}).`);
-    cls ||= "error";
-  }
-  if (state.boards && !state.boards.demo && Date.now() - state.boards.fetchedAt > STALE_MS) {
-    parts.push(`Showing data from ${fmtTime(state.boards.fetchedAt)}: no fresh data since then.`);
-    cls ||= "error";
-  }
-  if (FORCE_DEMO) {
-    parts.push('Demo data (made up), because the address ends with <b>?demo</b>. <a href="./">Open without it</a> for live departures.');
-    cls ||= "demo";
-  } else if (isDemo()) {
-    parts.push("Demo data (made up). Add your Golemio API key in Settings to see live departures.");
-    cls ||= "demo";
-  }
-  for (const t of state.boards?.infotexts ?? []) parts.push(`ⓘ ${esc(t)}`);
-  const el = $("banner");
-  el.hidden = parts.length === 0;
-  el.className = `banner ${cls}`;
-  setHtml(el, parts.map((p) => `<p>${p}</p>`).join(""));
-}
-
-function renderContext(start) {
-  const j = journey();
   setHtml(
-    $("legs"),
-    `<span class="label">Start at</span>` +
-    j.legs
-      .map((leg, i) => {
-        const pressed = i === start.index;
-        const name = Array.isArray(leg.from) ? leg.from[0] : leg.from;
-        return `<button class="chip" data-leg="${i}" aria-pressed="${pressed}">${esc(name)}${
-          pressed && start.auto ? ' <span class="auto">· auto</span>' : ""
-        }</button>`;
-      })
+    $("journeys"),
+    state.journeys
+      .map((j) => `<button role="tab" data-id="${esc(j.id)}" aria-selected="${j.id === state.journeyId}">${esc(j.name)}</button>`)
       .join(""),
   );
+}
 
+function renderStatus(start) {
+  const j = journey();
   let loc;
-  if (!state.settings.useLocation) loc = "Location is off: times show when each ride departs.";
-  else if (state.locationError) loc = esc(state.locationError);
-  else if (!state.position) loc = "Finding your location…";
+  if (!state.settings.useLocation) loc = `<span class="pill grow">${icon("map-pin")}<span>Location off</span></span>`;
+  else if (state.locationError)
+    loc = `<span class="pill grow warn" title="iPhone: Settings → Privacy → Location Services → Safari Websites">${icon("circle-alert")}<span>${esc(state.locationError)}</span></span>`;
+  else if (!state.position) loc = `<span class="pill grow">${icon("locate-fixed")}<span>Locating…</span></span>`;
   else {
-    const pos = state.position;
-    const near = nearestStop(pos, j.legs[start.index].from, stops());
-    loc = `📍 ±${Math.round(pos.accuracy)} m`;
-    if (near) loc += ` · ${fmtMeters(near.meters)} to ${esc(near.stop.name)}`;
-    if (pos.accuracy >= 1000) loc += " (too inaccurate to use)";
+    const near = nearestStop(state.position, j.legs[start.index].from, stops());
+    const text = near ? `${fmtMeters(near.meters)} to ${esc(near.stop.name)}` : `±${Math.round(state.position.accuracy)} m`;
+    loc = `<span class="pill grow">${icon("map-pin")}<span>${text}</span></span>`;
   }
-  setHtml($("location"), loc);
+
+  let live;
+  if (state.loading && !state.boards) live = `<span class="dot"></span><span>Loading</span>`;
+  else if (state.error) live = `<span class="dot off"></span><span>Offline</span>`;
+  else if (state.boards?.demo) live = `<span class="dot demo"></span><span>Demo</span>`;
+  else if (state.boards) live = `<span class="dot live"></span><span>Live · <span data-age></span></span>`;
+  else live = `<span class="dot"></span><span>…</span>`;
+  setHtml($("status"), `${loc}<button class="pill" id="refresh" title="Refresh now">${live}</button>`);
 }
 
-function liveHtml(v) {
-  if (!v) return "";
-  const stop = v.trip.boardStop;
-  if (v.metersToStop == null || !stop) return `<div class="live">📡 <b>live</b> on the map</div>`;
-  const where = v.metersToStop < 80 ? "at the stop" : `${fmtMeters(v.metersToStop)} from ${esc(stopLabel(stop))}`;
-  return `<div class="live">📡 <b>live</b> ${where}</div>`;
+function renderNotices() {
+  const items = [];
+  if (state.error) items.push(["error", "circle-alert", esc(state.error)]);
+  if (state.boards?.unknownNames?.length)
+    items.push(["error", "circle-alert", `Unknown stop names: ${state.boards.unknownNames.map(esc).join(", ")}. Check them in Settings.`]);
+  if (state.boards?.truncated?.length)
+    items.push(["error", "triangle-alert", `Some later departures may be missing at ${state.boards.truncated.map(esc).join(", ")}.`]);
+  if (state.boards && !state.boards.demo && Date.now() - state.boards.fetchedAt > STALE_MS)
+    items.push(["error", "wifi-off", `No fresh data since ${fmtTime(state.boards.fetchedAt)}.`]);
+  if (FORCE_DEMO) items.push(["demo", "info", `Demo data, because the address ends with <b>?demo</b>. <a href="./">Open live departures</a>.`]);
+  else if (isDemo()) items.push(["demo", "info", "Demo data. Add your Golemio API key in Settings to see live departures."]);
+  for (const t of state.boards?.infotexts ?? []) items.push(["", "info", esc(t)]);
+  setHtml($("notices"), items.map(([cls, ic, text]) => `<div class="notice ${cls}">${icon(ic)}<div>${text}</div></div>`).join(""));
 }
 
-function rideHtml(step, vehicle) {
+function renderLegs(start) {
+  const j = journey();
+  if (j.legs.length < 2) return setHtml($("legs"), "");
+  setHtml(
+    $("legs"),
+    `<span class="label">From</span>` +
+      j.legs
+        .map((leg, i) => {
+          const pressed = i === start.index;
+          const name = Array.isArray(leg.from) ? leg.from[0] : leg.from;
+          return `<button class="chip" data-leg="${i}" aria-pressed="${pressed}">${esc(name)}${pressed && start.auto ? ' <span class="auto">· auto</span>' : ""}</button>`;
+        })
+        .join(""),
+  );
+}
+
+// ---------- rendering: the connection ----------
+
+function liveChip(step, vehicle, now) {
+  if (!vehicle) return "";
+  const { dep } = step;
+  let text;
+  let warn = false;
+  if (vehicle.progress === "at-stop") text = "at the stop";
+  else if (vehicle.metersToStop != null) {
+    text = `${fmtMeters(vehicle.metersToStop)} away`;
+    const speed = SPEED_M_PER_MIN[dep.routeType] ?? 350;
+    const etaMs = (vehicle.metersToStop / speed) * 60_000;
+    if (vehicle.progress === "approaching" && now + etaMs > dep.time + 90_000) {
+      text = `running late, ${fmtMeters(vehicle.metersToStop)} away`;
+      warn = true;
+    }
+  } else text = "on the map";
+  return `<button class="live-chip${warn ? " warn" : ""}" data-vehicle="${esc(vehicle.vehicleId)}">${icon("radio")}Live · ${text}</button>`;
+}
+
+function rideHtml(step, vehicle, now) {
   const { dep, arr } = step;
-  return `<li class="step">
-    <span class="badge t${dep.routeType ?? 3}">${esc(dep.route)}</span>
-    <div class="ride">
-      <div class="line1"><span class="time">${fmtTime(dep.scheduled)}</span> ${fmtDelay(dep)} → ${esc(dep.headsign)}</div>
-      <div class="line2">${esc(stopLabel(dep))} → ${esc(arr.stopName)} <span class="time">${fmtTime(arr.time)}</span></div>
-      ${liveHtml(vehicle)}
-    </div>
-  </li>`;
+  const style = lineStyle(dep.routeType, dep.route);
+  const platform = platformText(dep.platform, dep.routeType);
+  return `
+    <li class="seg stop board" style="${style}">
+      <span class="time-col">${fmtTime(dep.scheduled)}<br>${fmtDelay(dep)}</span>
+      <span class="rail"><i></i></span>
+      <div class="body"><span class="stop-name">${esc(dep.stopName)}</span>${platform ? ` <span class="platform">· ${esc(platform)}</span>` : ""}</div>
+    </li>
+    <li class="seg ride" style="${style}">
+      <span class="time-col"></span>
+      <span class="rail"></span>
+      <div class="body">
+        <span class="badge">${esc(dep.route)}</span>
+        <span class="headsign">${icon("arrow-right")}${esc(dep.headsign)}</span>
+        ${liveChip(step, vehicle, now)}
+      </div>
+    </li>
+    <li class="seg stop alight" style="${style}">
+      <span class="time-col">${fmtTime(arr.time)}</span>
+      <span class="rail"><i></i></span>
+      <div class="body"><span class="stop-name">${esc(arr.stopName)}</span></div>
+    </li>`;
 }
+
+const walkSeg = (text) =>
+  `<li class="seg walk"><span class="time-col"></span><span class="rail"></span><div class="body">${icon("footprints")}<span>${text}</span></div></li>`;
 
 function walkHtml(step, isFirst) {
   if (isFirst) {
-    if (step.minutes == null) {
-      if (step.meters != null) return `<li class="step walk">🚶 ${fmtMeters(step.meters)} away: too far to estimate the walk</li>`;
-      return "";
-    }
-    const dist = step.meters != null ? ` (${fmtMeters(step.meters)})` : "";
-    return `<li class="step walk">🚶 ${step.minutes} min to ${esc(stopLabel(step.to ?? {}))}${dist}</li>`;
+    if (step.minutes == null) return step.meters != null ? walkSeg(`${fmtMeters(step.meters)} away: too far to estimate the walk`) : "";
+    const dist = step.meters != null ? ` · ${fmtMeters(step.meters)}` : "";
+    return walkSeg(`Walk ${step.minutes} min${dist}`);
   }
   const spare = Math.floor((step.spareMs ?? 0) / 60_000);
-  const what = step.minutes === 0 ? "Change on the same platform" : `🚶 ${step.minutes} min to ${esc(stopLabel(step.to ?? {}))}`;
-  return `<li class="step walk">${what} · ${spare} min to spare</li>`;
+  const what = step.minutes === 0 ? "Change on the same platform" : `Walk ${step.minutes} min`;
+  return walkSeg(`${what} <span class="spare${spare < 2 ? " tight" : ""}">${spare} min to spare</span>`);
 }
 
-function cardHtml(it, index, now, vehicleByTrip) {
-  const walkKnown = it.walkMinutes != null;
-  const firstRide = it.steps.find((s) => s.type === "ride");
-  const slack = walkKnown ? it.leaveAt - now : firstRide.dep.time - now;
-  const cls = slack < 0 ? "late" : slack < 2 * 60_000 ? "soon" : "";
-  let head;
-  if (walkKnown) {
-    head = slack < 0 ? `Hurry<strong>−${fmtCountdown(-slack)}</strong>` : slack < 30_000 ? `Leave<strong>now</strong>` : `Leave in<strong>${fmtCountdown(slack)}</strong>`;
-  } else {
-    head = slack < 30_000 ? `Departs<strong>now</strong>` : `Departs in<strong>${fmtCountdown(slack)}</strong>`;
+function urgency(it, now) {
+  const slack = it.walkMinutes != null ? it.leaveAt - now : firstRide(it).dep.time - now;
+  return { slack, cls: slack < 0 ? "late" : slack < 2 * 60_000 ? "soon" : "" };
+}
+
+function countdownLabel(it, now) {
+  const { slack } = urgency(it, now);
+  if (it.walkMinutes != null) {
+    if (slack < 0) return ["Hurry", `−${fmtCountdown(-slack)}`];
+    if (slack < 30_000) return ["Leave", "now"];
+    return ["Leave in", fmtCountdown(slack)];
   }
+  if (slack < 30_000) return ["Departs", "now"];
+  return ["Departs in", fmtCountdown(slack)];
+}
+
+function tripHtml(plan, index, now, vehicleByTrip) {
+  const it = plan.itineraries[index];
+  const ride0 = firstRide(it);
+  const start = it.walkMinutes != null ? it.leaveAt : ride0.dep.time;
+  const duration = it.arrivalAt ? Math.round((it.arrivalAt - start) / 60_000) : null;
+  const { cls } = urgency(it, now);
+  const hint =
+    it.walkMinutes != null
+      ? `Leave at ${fmtTime(it.leaveAt)} for the ${typeLabel(ride0.dep.routeType).toLowerCase()} at ${fmtTime(ride0.dep.time)}`
+      : `${typeLabel(ride0.dep.routeType)} ${esc(ride0.dep.route)} from ${esc(ride0.dep.stopName)}`;
+
   const steps = it.steps
     .map((s, i) => {
       if (s.type === "walk") return walkHtml(s, i === 0);
-      if (s.type === "ride") return rideHtml(s, vehicleByTrip.get(s.dep.tripId));
-      return `<li class="step missing">No connection yet for ${esc(s.leg.from)} → ${esc(s.leg.to)} in the loaded data.</li>`;
+      if (s.type === "ride") return rideHtml(s, vehicleByTrip.get(s.dep.tripId), now);
+      return `<li class="missing">${icon("triangle-alert")}No connection yet for ${esc(s.leg.from)} → ${esc(s.leg.to)} in the loaded data.</li>`;
     })
     .join("");
-  const arrive = it.arrivalAt ? `<div class="arrive">arrive<b>${fmtTime(it.arrivalAt)}</b></div>` : "";
-  return `<article class="card ${cls} ${index === 0 ? "first" : ""}">
-    <div class="head"><div class="leave">${head}</div>${arrive}</div>
-    <ol class="steps">${steps}</ol>
-  </article>`;
+
+  const n = plan.itineraries.length;
+  const pager =
+    n > 1
+      ? `<div class="pager">
+          <button data-page="-1" ${index === 0 ? "disabled" : ""}>${icon("chevron-left")}Earlier</button>
+          <span class="pos">${index + 1} of ${n}</span>
+          <button data-page="1" ${index === n - 1 ? "disabled" : ""}>Next${icon("chevron-right")}</button>
+        </div>`
+      : "";
+
+  return `<article class="trip ${cls}">
+      <div class="trip-head">
+        <div>
+          <div class="eyebrow" data-countdown-label></div>
+          <div class="countdown" data-countdown></div>
+          <div class="hint">${hint}</div>
+        </div>
+        ${it.arrivalAt ? `<div class="summary"><div class="eyebrow">Arrive</div><div class="arr">${fmtTime(it.arrivalAt)}</div>${duration != null ? `<div class="dur">${duration} min</div>` : ""}</div>` : ""}
+      </div>
+      <ol class="timeline">${steps}</ol>
+      ${pager}
+    </article>`;
 }
 
-let lastPlan = null;
-let lastVehicles = { mine: [], others: [] };
+function laterHtml(plan, index) {
+  if (plan.itineraries.length < 2) return "";
+  return `<div class="later"><span class="label">Departures</span>${plan.itineraries
+    .map((it, i) => {
+      const r = firstRide(it).dep;
+      return `<button data-pick="${i}" aria-current="${i === index}"><span class="badge" style="${lineStyle(r.routeType, r.route)}">${esc(r.route)}</span>${fmtTime(r.time)}</button>`;
+    })
+    .join("")}</div>`;
+}
 
-function renderCards(start) {
-  const now = Date.now();
-  const el = $("cards");
+let view = null; // what the per-second tick needs: { itinerary }
+
+function renderTrip(start) {
+  const el = $("trip");
+  view = null;
   if (!state.boards) {
-    setHtml(el, `<div class="empty">${state.error ? "No data." : "Loading departures…"}</div>`);
-    lastPlan = null;
-    return;
+    setHtml(el, `<div class="empty"><div class="spinner"></div>${state.error ? "No data yet." : "Loading departures…"}</div>`);
+    return { plan: null, vehicles: { mine: [], others: [] } };
   }
-  const j = journey();
-  const leg = j.legs[start.index];
-  const plan = planJourney({
-    journey: j,
-    startLeg: start.index,
-    now,
-    position: usablePosition(),
-    firstWalkMinutes: Number.isFinite(leg.walkMinutes) ? leg.walkMinutes : null,
-    departures: state.boards.departures,
-    arrivals: state.boards.arrivals,
-    walking: state.settings.walking,
-    max: 3,
-    graceMs: 60_000,
-  });
-  lastPlan = plan;
-  lastVehicles = classifyVehicles(state.vehicles?.list ?? [], tripsOfInterest(plan.itineraries, stops()));
-  const vehicleByTrip = new Map(lastVehicles.mine.map((v) => [v.tripId, v]));
-  let html = plan.itineraries.map((it, i) => cardHtml(it, i, now, vehicleByTrip)).join("");
-  if (!plan.itineraries.length) html = `<div class="empty">No departures found in the next 90 minutes.</div>`;
+  const now = Date.now();
+  const plan = computePlan(start);
+  const vehicles = classifyVehicles(state.vehicles?.list ?? [], tripsOfInterest(plan.itineraries, stops()));
+  const vehicleByTrip = new Map(vehicles.mine.map((v) => [v.tripId, v]));
+
+  if (!plan.itineraries.length) {
+    setHtml(el, `<div class="empty">${icon("clock")}No connections in the next 90 minutes.</div>`);
+    return { plan, vehicles };
+  }
+  // Keep showing the chosen connection; when it is gone, fall back to the first.
+  let index = plan.itineraries.findIndex((it) => firstRide(it).dep.tripId === state.selectedTrip);
+  if (index < 0) {
+    index = 0;
+    state.selectedTrip = null;
+  }
+  view = { itinerary: plan.itineraries[index] };
+
+  let html = tripHtml(plan, index, now, vehicleByTrip) + laterHtml(plan, index);
   if (plan.cancelled.length) {
-    html += `<div class="empty small">Cancelled: ${plan.cancelled
-      .map((d) => `${esc(d.route)} ${fmtTime(d.scheduled)} → ${esc(d.headsign)}`)
-      .join(", ")}</div>`;
+    html += `<p class="cancelled">Cancelled: ${plan.cancelled.map((d) => `${esc(d.route)} ${fmtTime(d.scheduled)} → ${esc(d.headsign)}`).join(", ")}</p>`;
   }
   setHtml(el, html);
+  return { plan, vehicles, index };
 }
 
-let lastMapKey = "";
+// ---------- rendering: map and vehicle sheet ----------
 
-function renderMap(start) {
-  if (!state.mapOpen) return;
+let lastMapKey = "";
+let lastVehiclesKey = "";
+
+function renderMapToggle() {
+  const n = state.vehicles?.list?.length ?? 0;
+  const sub = !state.mapOpen && n ? `<span class="sub">· ${n} vehicles live</span>` : "";
+  const btn = $("toggle-map");
+  setHtml(btn, `${icon("map")}<span>Map</span>${sub}${icon("chevron-right", "chev")}`);
+  btn.setAttribute("aria-expanded", String(state.mapOpen));
+  $("map").hidden = !state.mapOpen;
+}
+
+function renderMap(start, plan, vehicles, index) {
+  renderMapToggle();
+  if (!state.mapOpen || !mapReady()) return;
   const j = journey();
   const all = stops();
   const names = new Set(j.legs.flatMap((l) => [l.from, l.to]).flat().map((n) => n.normalize("NFC")));
   const journeyStops = [...all.values()].filter((s) => names.has(s.name));
-  const firstRide = lastPlan?.itineraries[0]?.steps.find((s) => s.type === "ride");
-  const target =
-    (firstRide && all.get(firstRide.dep.stopId)) ||
-    (usablePosition() && nearestStop(usablePosition(), j.legs[start.index].from, all)?.stop) ||
-    null;
+  const it = plan?.itineraries[index ?? 0];
+  const ride = it && firstRide(it);
   const pos = usablePosition();
-  // Include your first ride's vehicle in the initial view if it is reasonably close.
-  const mine0 = lastVehicles.mine.find((v) => v.trip.rank === 0 && (v.metersToStop ?? Infinity) < 4000) ?? null;
-  const key = `${j.id}|${target?.id}|${pos?.lat}|${pos?.lon}|${pos?.accuracy}|${journeyStops.length}|${mine0 ? "f" : ""}`;
+  const target = (ride && all.get(ride.dep.stopId)) || (pos && nearestStop(pos, j.legs[start.index].from, all)?.stop) || null;
+  const focus = vehicles.mine.find((v) => v.tripId === ride?.dep.tripId && (v.metersToStop ?? Infinity) < 4000) ?? null;
+  const key = `${j.id}|${target?.id}|${pos?.lat}|${pos?.lon}|${pos?.accuracy}|${journeyStops.length}|${focus ? "f" : ""}`;
   if (key !== lastMapKey) {
     lastMapKey = key;
-    updateMap({ position: pos, stops: journeyStops, target, focus: mine0 });
+    updateMap({ position: pos, stops: journeyStops, target, focus });
   }
-  const vKey = `${state.vehicles?.fetchedAt}|${lastVehicles.mine.map((v) => v.tripId).join(",")}`;
+  const vKey = `${state.vehicles?.fetchedAt}|${vehicles.mine.map((v) => v.tripId).join(",")}|${state.sheet?.vehicleId}`;
   if (vKey !== lastVehiclesKey) {
     lastVehiclesKey = vKey;
-    updateVehicles(lastVehicles);
+    updateVehicles(vehicles, state.sheet?.vehicleId);
   }
 }
 
-let lastVehiclesKey = "";
+function renderSheet(vehicles) {
+  const el = $("vehicle-sheet");
+  const sh = state.sheet;
+  el.hidden = !sh;
+  document.body.classList.toggle("sheet-open", Boolean(sh));
+  if (!sh) return setHtml(el, "");
+  const v = [...vehicles.mine, ...vehicles.others].find((x) => x.vehicleId === sh.vehicleId);
+  const d = sh.detail;
+  const route = d?.route ?? v?.route ?? "";
+  const type = d?.routeType ?? v?.routeType;
+  const sub = [typeLabel(type), d?.model, d?.registration ? `No. ${d.registration}` : null].filter(Boolean).map(esc).join(" · ");
+  const head = `
+    <div class="grab"></div>
+    <div class="sheet-head">
+      <span class="badge" style="${lineStyle(type, route)}">${esc(route)}</span>
+      <div>
+        <div class="sheet-title">${icon("arrow-right")}${esc(d?.headsign ?? v?.trip?.headsign ?? "")}</div>
+        <div class="sheet-sub">${sub}</div>
+      </div>
+      <button class="icon-btn" data-close aria-label="Close">${icon("x")}</button>
+    </div>`;
 
-function renderFooter() {
-  const b = state.boards;
-  let text = "";
-  if (state.loading) text = "Updating…";
-  else if (b) {
-    const ago = Math.round((Date.now() - b.fetchedAt) / 1000);
-    text = `${b.demo ? "Demo data" : "Live data"} · updated ${ago < 60 ? `${ago} s` : `${Math.round(ago / 60)} min`} ago`;
+  let body = "";
+  if (sh.loading && !d) body = `<div class="spinner"></div>`;
+  else if (sh.error && !d) body = `<p class="error">${esc(sh.error)}</p>`;
+  else if (d) {
+    const facts = [];
+    if (d.delaySec != null) {
+      const m = Math.round(d.delaySec / 60);
+      facts.push(
+        m <= 0
+          ? `<span class="fact ok">${icon("clock")}On time</span>`
+          : `<span class="fact ${m >= 5 ? "bad" : "warn"}">${icon("clock")}${m} min late</span>`,
+      );
+    }
+    if (d.updatedAt) facts.push(`<span class="fact">${icon("radio")}Position <span data-pos-age></span></span>`);
+    if (d.state === "at_stop") facts.push(`<span class="fact">At a stop</span>`);
+    if (d.accessible) facts.push(`<span class="fact">${icon("accessibility")}Low-floor</span>`);
+    if (d.airConditioned) facts.push(`<span class="fact">${icon("snowflake")}Air-conditioned</span>`);
+    if (d.usb) facts.push(`<span class="fact">${icon("usb")}USB charging</span>`);
+
+    let yours = "";
+    if (v?.trip) {
+      const stop = v.trip.boardStop;
+      const where = v.progress === "at-stop" ? ", now at the stop" : v.metersToStop != null ? `, now ${fmtMeters(v.metersToStop)} away` : "";
+      yours = `<div class="yours">Your ride: boards at <b>${esc(stop?.name ?? "")}${stop?.platform ? ` ${esc(stop.platform)}` : ""}</b> at ${fmtTime(v.trip.depTime)}${where}.</div>`;
+    }
+    const mineName = v?.trip?.boardStop?.name;
+    const next = d.nextStops.length
+      ? `<div class="section-title">Next stops</div><ol class="next-stops">${d.nextStops
+          .map((s) => `<li class="${s.name === mineName ? "mine" : ""}"><span>${esc(s.name)}</span><span class="t">${s.time ? fmtTime(s.time) : ""}</span></li>`)
+          .join("")}</ol>`
+      : "";
+    body = `<div class="facts">${facts.join("")}</div>${yours}${next}${d.operator ? `<p class="muted">Operated by ${esc(d.operator)}</p>` : ""}`;
   }
-  $("updated").textContent = text;
+  setHtml(el, head + body);
 }
+
+async function loadSheet(vehicleId, { quiet = false } = {}) {
+  if (!quiet) {
+    state.sheet = { vehicleId, loading: true, detail: null, error: null };
+    clearVehicleRoute();
+    render();
+  }
+  try {
+    const now = Date.now();
+    const raw = isDemo() ? demoVehicleDetail(vehicleId, now) : await fetchVehicleDetail(vehicleId, { apiKey: state.settings.apiKey });
+    if (state.sheet?.vehicleId !== vehicleId) return; // closed or switched meanwhile
+    const detail = normalizeVehicleDetail(raw, now);
+    if (!detail) throw new ApiError("This vehicle is no longer tracked.", 404);
+    state.sheet = { vehicleId, loading: false, detail, error: null };
+    showVehicleRoute(detail);
+  } catch (e) {
+    if (state.sheet?.vehicleId !== vehicleId) return;
+    state.sheet = { ...state.sheet, loading: false, error: e.message };
+  }
+  render();
+}
+
+function openVehicle(vehicleId) {
+  if (!vehicleId) return;
+  const v = state.vehicles?.list.find((x) => x.vehicleId === vehicleId);
+  if (!state.mapOpen) toggleMap(true);
+  if (v) panTo(v.lat, v.lon);
+  loadSheet(vehicleId);
+  // Bring the map to the top of the screen so it stays visible above the panel.
+  requestAnimationFrame(() => $("map").scrollIntoView({ block: "start", behavior: "smooth" }));
+}
+
+function closeSheet() {
+  state.sheet = null;
+  clearVehicleRoute();
+  render();
+}
+
+// ---------- render loop ----------
 
 function render() {
   const start = startLeg();
   renderTabs();
-  renderBanner();
-  renderContext(start);
-  renderCards(start);
-  renderMap(start);
-  renderFooter();
+  renderStatus(start);
+  renderNotices();
+  renderLegs(start);
+  const { plan, vehicles, index } = renderTrip(start);
+  renderMap(start, plan, vehicles, index);
+  renderSheet(vehicles);
+  tick();
+}
+
+// Per-second updates that do not rebuild any HTML (so taps are never lost).
+function tick() {
+  const now = Date.now();
+  if (view) {
+    const [label, value] = countdownLabel(view.itinerary, now);
+    const l = document.querySelector("[data-countdown-label]");
+    const v = document.querySelector("[data-countdown]");
+    if (l && l.textContent !== label) l.textContent = label;
+    if (v && v.textContent !== value) v.textContent = value;
+    const card = document.querySelector(".trip");
+    const { cls } = urgency(view.itinerary, now);
+    if (card) {
+      card.classList.toggle("soon", cls === "soon");
+      card.classList.toggle("late", cls === "late");
+    }
+  }
+  const age = document.querySelector("[data-age]");
+  if (age && state.boards) age.textContent = fmtAgo(now - state.boards.fetchedAt);
+  const posAge = document.querySelector("[data-pos-age]");
+  if (posAge && state.sheet?.detail?.updatedAt) posAge.textContent = fmtAgo(now - state.sheet.detail.updatedAt);
 }
 
 // ---------- settings ----------
@@ -540,6 +752,7 @@ function saveSettingsFromForm() {
   $("settings").close();
   if (prevKey !== state.settings.apiKey || prevJourneys !== JSON.stringify(journeys)) {
     state.boards = null;
+    state.vehicles = null;
     state.retryAt = 0;
     refresh();
   }
@@ -548,13 +761,25 @@ function saveSettingsFromForm() {
 
 // ---------- events ----------
 
+function toggleMap(open = !state.mapOpen) {
+  state.mapOpen = open;
+  localStorage.setItem("pt.mapOpen", open ? "1" : "0");
+  renderMapToggle();
+  if (open) showMap($("map"), { onVehicle: (v) => openVehicle(v.vehicleId) });
+  lastMapKey = "";
+  lastVehiclesKey = "";
+  render();
+}
+
 $("journeys").addEventListener("click", (e) => {
   const id = e.target.closest("[data-id]")?.dataset.id;
-  if (!id) return;
+  if (!id || id === state.journeyId) return;
   state.journeyId = id;
   state.pinnedLeg = null;
+  state.selectedTrip = null;
   saveLastJourney(id);
   render();
+  refreshVehicles();
 });
 
 $("legs").addEventListener("click", (e) => {
@@ -563,27 +788,42 @@ $("legs").addEventListener("click", (e) => {
   const i = Number(btn.dataset.leg);
   // Tapping the pinned leg again goes back to automatic.
   state.pinnedLeg = state.pinnedLeg === i ? null : i;
+  state.selectedTrip = null;
   render();
 });
 
-$("toggle-map").addEventListener("click", () => {
-  state.mapOpen = !state.mapOpen;
-  $("map").hidden = !state.mapOpen;
-  $("toggle-map").textContent = state.mapOpen ? "Hide map" : "Show map";
-  if (state.mapOpen) showMap($("map"));
-  lastMapKey = "";
-  lastVehiclesKey = "";
+$("trip").addEventListener("click", (e) => {
+  const veh = e.target.closest("[data-vehicle]");
+  if (veh) return openVehicle(veh.dataset.vehicle);
+  const page = e.target.closest("[data-page]");
+  const pick = e.target.closest("[data-pick]");
+  if (!page && !pick) return;
+  const plan = computePlan();
+  const current = Math.max(0, plan.itineraries.findIndex((it) => firstRide(it).dep.tripId === state.selectedTrip));
+  const next = pick ? Number(pick.dataset.pick) : current + Number(page.dataset.page);
+  const it = plan.itineraries[Math.min(Math.max(next, 0), plan.itineraries.length - 1)];
+  state.selectedTrip = it ? firstRide(it).dep.tripId : null;
   render();
 });
 
-$("refresh").addEventListener("click", () => {
+$("status").addEventListener("click", (e) => {
+  if (!e.target.closest("#refresh")) return;
   state.retryAt = 0;
   refresh();
 });
+
+$("vehicle-sheet").addEventListener("click", (e) => {
+  if (e.target.closest("[data-close]")) closeSheet();
+});
+
+$("toggle-map").addEventListener("click", () => toggleMap());
 $("open-settings").addEventListener("click", openSettings);
 $("save-settings").addEventListener("click", saveSettingsFromForm);
 $("reset-journeys").addEventListener("click", () => {
   $("journeys-json").value = JSON.stringify(DEFAULT_JOURNEYS, null, 2);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && state.sheet) closeSheet();
 });
 
 document.addEventListener("visibilitychange", () => {
@@ -595,6 +835,7 @@ document.addEventListener("visibilitychange", () => {
   if (state.hiddenAt && Date.now() - state.hiddenAt > NEW_SESSION_MS) {
     state.autoChosen = false;
     state.pinnedLeg = null;
+    state.selectedTrip = null;
   }
   state.hiddenAt = null;
   startLocation();
@@ -602,17 +843,23 @@ document.addEventListener("visibilitychange", () => {
   refresh();
 });
 
-// One timer: per-second countdown, and refresh when due.
+// One timer: per-second countdown, and refresh when due. A full render every 5 s
+// keeps "minutes to spare" and connection lists current; unchanged HTML is not touched.
+let ticks = 0;
 setInterval(() => {
   if (document.hidden) return;
   if (dueForRefresh()) refresh();
-  else render();
+  else if (++ticks % 5 === 0) render();
+  else tick();
 }, 1000);
 
 if ("serviceWorker" in navigator && !location.hostname.match(/^(localhost|127\.0\.0\.1)$/)) {
   navigator.serviceWorker.register("sw.js").catch(() => {});
 }
 
+$("open-settings").innerHTML = icon("settings");
+$("close-settings").innerHTML = icon("x");
+if (state.mapOpen) toggleMap(true);
 startLocation();
 render();
 refresh();

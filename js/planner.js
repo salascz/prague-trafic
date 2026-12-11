@@ -149,10 +149,14 @@ export function planJourney({
   maxWalkMeters = 3000,
   max = 3,
   graceMs = 0,
+  excludeTrips = null,
 }) {
   const stops = mergeStops(departures, arrivals);
   const legs = journey.legs.slice(startLeg);
-  const optionsPerLeg = legs.map((leg) => rideOptions(leg, departures, arrivals));
+  // Rides whose vehicle has already left (see vehicles.js departedTrips) are dropped.
+  const optionsPerLeg = legs.map((leg) =>
+    rideOptions(leg, departures, arrivals).filter((o) => !excludeTrips?.has(o.dep.tripId)),
+  );
 
   const cancelled = [];
   const itineraries = [];
