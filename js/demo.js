@@ -1,0 +1,73 @@
+// Demo data: made-up departures shaped like real /v2/pid/departureboards responses,
+// for the default journeys. Used when no API key is set or with ?demo in the URL.
+// Stop IDs and positions are the real ones from the PID GTFS feed.
+
+const STOPS = {
+  U461Z301: { stop_name: "Praha-Uhříněves", stop_lat: 50.033501, stop_lon: 14.591714, platform_code: null },
+  U463Z301: { stop_name: "Praha-Vršovice", stop_lat: 50.064518, stop_lon: 14.44767, platform_code: null },
+  U463Z1P: { stop_name: "Nádraží Vršovice", stop_lat: 50.066113, stop_lon: 14.447584, platform_code: "A" },
+  U463Z2P: { stop_name: "Nádraží Vršovice", stop_lat: 50.065994, stop_lon: 14.448458, platform_code: "B" },
+  U878Z1P: { stop_name: "Výtoň", stop_lat: 50.068123, stop_lon: 14.415007, platform_code: "A" },
+  U878Z2P: { stop_name: "Výtoň", stop_lat: 50.067673, stop_lon: 14.414975, platform_code: "B" },
+};
+
+// calls: [stopId, minutes after the trip's first listed call, train track or null]
+const LINES = [
+  { route: "S9", type: 2, headsign: "Praha hl.n.", every: 30, phase: 7, calls: [["U461Z301", 0, "2"], ["U463Z301", 14, "3"]] },
+  { route: "R17", type: 2, headsign: "Praha hl.n.", every: 60, phase: 22, calls: [["U461Z301", 0, "2"], ["U463Z301", 11, "1"]] },
+  { route: "S9", type: 2, headsign: "Benešov u Prahy", every: 30, phase: 19, calls: [["U463Z301", 0, "4"], ["U461Z301", 14, "1"]] },
+  { route: "R17", type: 2, headsign: "České Budějovice", every: 60, phase: 41, calls: [["U463Z301", 0, "2"], ["U461Z301", 11, "1"]] },
+  { route: "7", type: 0, headsign: "Kotlářka", every: 8, phase: 3, calls: [["U463Z1P", 0], ["U878Z1P", 9]] },
+  { route: "7", type: 0, headsign: "Lehovec", every: 8, phase: 5, calls: [["U878Z2P", 0], ["U463Z2P", 9]] },
+];
+
+function delayFor(seed) {
+  // Deterministic small delays: mostly 0-2 min, sometimes none known.
+  const r = (seed * 9301 + 49297) % 233280;
+  if (r % 11 === 0) return null;
+  return [0, 0, 30, 60, 90, 120, 200][r % 7];
+}
+
+export function demoBoard(names, mode, now = Date.now()) {
+  const wanted = new Set(names.map((n) => n.normalize("NFC")));
+  const stopIds = Object.keys(STOPS).filter((id) => wanted.has(STOPS[id].stop_name));
+  const dayStart = new Date(now);
+  dayStart.setHours(0, 0, 0, 0);
+  const departures = [];
+
+  for (const line of LINES) {
+    for (let start = line.phase; start < 24 * 60; start += line.every) {
+      const base = dayStart.getTime() + start * 60_000;
+      if (base < now - 60 * 60_000 || base > now + 150 * 60_000) continue;
+      const tripId = `demo_${line.route}_${line.headsign}_${start}`;
+      const delay = delayFor(start + line.phase * 7);
+      line.calls.forEach(([stopId, offset, track], i) => {
+        if (!stopIds.includes(stopId)) return;
+        const isFirst = i === 0;
+        const isLast = i === line.calls.length - 1;
+        if (mode === "departures" && isLast) return;
+        if (mode === "arrivals" && isFirst) return;
+        const sched = base + offset * 60_000;
+        const pred = sched + (delay ?? 0) * 1000;
+        if (pred < now - 60_000 || pred > now + 150 * 60_000) return;
+        const stamp = {
+          scheduled: new Date(sched).toISOString(),
+          predicted: delay == null ? null : new Date(pred).toISOString(),
+        };
+        departures.push({
+          arrival_timestamp: stamp,
+          departure_timestamp: stamp,
+          delay: { is_available: delay != null, minutes: Math.floor((delay ?? 0) / 60), seconds: delay ?? 0 },
+          route: { short_name: line.route, type: line.type },
+          stop: { id: stopId, platform_code: track ?? STOPS[stopId].platform_code },
+          trip: { id: tripId, headsign: line.headsign, is_canceled: false, is_at_stop: false },
+        });
+      });
+    }
+  }
+  return {
+    stops: stopIds.map((id) => ({ stop_id: id, ...STOPS[id] })),
+    departures,
+    infotexts: [],
+  };
+}

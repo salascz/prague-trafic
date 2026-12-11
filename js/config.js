@@ -1,0 +1,79 @@
+// Default journeys and settings, and their storage in localStorage (on this device only).
+
+import { DEFAULT_WALKING } from "./geo.js";
+import { validateJourneys } from "./planner.js";
+
+// Stop names must match PID stop names exactly (diacritics included).
+// Leg fields:
+//   from, to         stop name (or a list of names) where you board and get off
+//   routes           optional: only these lines, e.g. ["7"]; default is any line that goes there
+//   transferMinutes  optional: fixed walk before this leg, instead of one computed from stop positions
+export const DEFAULT_JOURNEYS = [
+  {
+    id: "to-work",
+    name: "To work",
+    legs: [
+      { from: "Praha-Uhříněves", to: "Praha-Vršovice" },
+      { from: "Nádraží Vršovice", to: "Výtoň" },
+    ],
+  },
+  {
+    id: "home",
+    name: "Home",
+    legs: [
+      { from: "Výtoň", to: "Nádraží Vršovice" },
+      { from: "Praha-Vršovice", to: "Praha-Uhříněves" },
+    ],
+  },
+];
+
+export const DEFAULT_SETTINGS = {
+  apiKey: "",
+  useLocation: true,
+  walking: { ...DEFAULT_WALKING },
+  refreshSeconds: 20,
+};
+
+const KEYS = { journeys: "pt.journeys", settings: "pt.settings", lastJourney: "pt.lastJourney" };
+
+function read(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function loadJourneys() {
+  const stored = read(KEYS.journeys, null);
+  return stored && validateJourneys(stored).length === 0 ? stored : structuredClone(DEFAULT_JOURNEYS);
+}
+
+export function saveJourneys(journeys) {
+  const problems = validateJourneys(journeys);
+  if (problems.length) return problems;
+  localStorage.setItem(KEYS.journeys, JSON.stringify(journeys));
+  return [];
+}
+
+export function resetJourneys() {
+  localStorage.removeItem(KEYS.journeys);
+  return structuredClone(DEFAULT_JOURNEYS);
+}
+
+export function loadSettings() {
+  const stored = read(KEYS.settings, {});
+  return {
+    ...DEFAULT_SETTINGS,
+    ...stored,
+    walking: { ...DEFAULT_SETTINGS.walking, ...(stored.walking ?? {}) },
+  };
+}
+
+export function saveSettings(settings) {
+  localStorage.setItem(KEYS.settings, JSON.stringify(settings));
+}
+
+export const loadLastJourney = () => localStorage.getItem(KEYS.lastJourney);
+export const saveLastJourney = (id) => localStorage.setItem(KEYS.lastJourney, id);

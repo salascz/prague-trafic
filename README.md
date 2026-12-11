@@ -1,0 +1,61 @@
+# Odjezdy: live Prague departures for my commute
+
+A small web app (PWA) for the iPhone home screen. Open it, and it shows when you have to leave to catch the next connection on your journey, using live PID data and walking time from where you are.
+
+Example: getting off the train at Praha-Vršovice, it shows "Leave in 2:40 · walk 3 min to Nádraží Vršovice A · tram 7 at 8:09 (+1) → Výtoň 8:20", plus a map.
+
+## How it works
+
+- **Journeys** are lists of ride legs given by PID stop names, for example *Praha-Uhříněves → Praha-Vršovice* (train), then *Nádraží Vršovice → Výtoň* (tram).
+- **Direction is worked out from the data.** For each leg the app loads departures at the boarding stop and arrivals at the destination ([Golemio PID API](https://api.golemio.cz/pid/docs/openapi/)), and keeps only trips that appear in both. So trains towards Benešov, or tram 7 towards Lehovec, never show up on the way to work, and every ride comes with its arrival time.
+- **Legs are chained**: after the train arrives, the app adds the walk to the next platform (from stop positions) and picks the first tram you can still catch.
+- **Walking time from your location**: straight-line distance to the boarding platform × 1.3 (streets are not straight), at 4.8 km/h. Both values are adjustable in Settings.
+- **Where you are in the journey**: the app starts the journey at the leg whose boarding stop is nearest to you, and picks the journey the same way (near Výtoň → *Home*, near Uhříněves → *To work*; at Vršovice, where both change, it keeps the last one used). Tap a "Start at" chip to choose a leg by hand; tap it again to go back to automatic.
+- Data refreshes every 20 s while the app is open, and the countdown ticks every second.
+
+## Use it on the iPhone
+
+1. Open the app's GitHub Pages address in **Safari**.
+2. Share → **Add to Home Screen**.
+3. Open it from the home screen, tap ⚙︎ and paste your Golemio API key (get one free at [api.golemio.cz/api-keys](https://api.golemio.cz/api-keys/)). The key stays in that phone's browser storage; it is not in this repo.
+4. Allow location when asked. If you said no: Settings → Privacy & Security → Location Services → Safari Websites → *While Using the App*.
+
+Without a key, the app shows made-up demo data, and so does any address with `?demo` at the end.
+
+### Location in a web app: what works and what doesn't
+
+- Works: your position while the app is open, live walking times, choosing the journey and leg by where you are, and the map.
+- Doesn't work: anything in the background, such as a notification when you arrive at Vršovice, a home-screen widget, or a lock-screen countdown. Those need a native iOS app, which is a possible next step. The planner logic in `js/planner.js` would carry over.
+
+## Configure journeys
+
+Settings → *Journeys (JSON)*. Each journey has an `id`, a `name` and `legs`. Each leg has:
+
+| field | meaning |
+|---|---|
+| `from`, `to` | PID stop name, exactly as PID writes it (diacritics included), or a list of names |
+| `routes` | optional: only these lines, e.g. `["7"]`; default is any line that goes from `from` to `to` |
+| `transferMinutes` | optional: fixed walk before this leg instead of the computed one |
+| `walkMinutes` | optional: walk to this leg's stop when location is off or unavailable |
+
+Unknown stop names are reported at the top of the screen.
+
+## Develop
+
+Plain HTML, CSS and JavaScript modules, no build step. Leaflet 1.9.4 is vendored in `vendor/leaflet/`.
+
+```sh
+npm test                        # unit tests (Node 20+)
+npm run serve                   # http://localhost:8000/?demo
+node tools/record-boards.mjs    # live check: print itineraries from the real API now
+node tools/record-boards.mjs --save   # also record test/fixtures/live.json for tests
+python3 tools/make-icons.py     # redraw the icons
+```
+
+The live tools read the key from `GOLEMIO_API_KEY` or `~/.config/prague-trafic/golemio.key`. Never commit a key.
+
+When releasing, bump `VERSION` in `sw.js` so installed apps pick up the new files.
+
+## Data
+
+Departure data © [Golemio / Operátor ICT](https://golemio.cz), PID ([ROPID](https://pid.cz)). Map © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors.
