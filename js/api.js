@@ -17,6 +17,7 @@ export function boardUrl(names, mode, { minutesAfter = 90, limit = 1000 } = {}) 
   params.set("minutesBefore", "0");
   params.set("minutesAfter", String(minutesAfter));
   params.set("limit", String(limit));
+  params.set("total", String(limit));
   params.set("order", "real");
   return `${BASE}?${params}`;
 }
@@ -39,4 +40,21 @@ export async function fetchBoard(names, mode, { apiKey, signal, ...opts }) {
   if (res.status === 429) throw new ApiError("Too many requests. Waiting before the next refresh.", 429);
   if (!res.ok) throw new ApiError(`PID data service error (HTTP ${res.status}).`, res.status);
   return res.json();
+}
+
+/**
+ * Load boards for several stop names, one request per name, merged into one response.
+ * Busy stops (Výtoň has four platforms) would otherwise crowd quieter ones out of a
+ * shared result. `truncated` lists names whose response hit the item limit.
+ */
+export async function fetchBoards(names, mode, opts) {
+  const limit = opts.limit ?? 1000;
+  const raws = await Promise.all(names.map((n) => fetchBoard([n], mode, { ...opts, limit })));
+  return {
+    stops: raws.flatMap((r) => r.stops ?? []),
+    departures: raws.flatMap((r) => r.departures ?? []),
+    infotexts: raws.flatMap((r) => r.infotexts ?? []),
+    truncated: names.filter((_, i) => (raws[i].departures?.length ?? 0) >= limit),
+    counts: Object.fromEntries(names.map((n, i) => [n, raws[i].departures?.length ?? 0])),
+  };
 }

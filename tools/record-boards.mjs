@@ -10,7 +10,7 @@ import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fetchBoard } from "../js/api.js";
+import { fetchBoards } from "../js/api.js";
 import { normalizeBoard, planJourney, boardNames } from "../js/planner.js";
 import { DEFAULT_JOURNEYS } from "../js/config.js";
 
@@ -33,12 +33,13 @@ const from = [...new Set(DEFAULT_JOURNEYS.flatMap((j) => boardNames(j).from))];
 const to = [...new Set(DEFAULT_JOURNEYS.flatMap((j) => boardNames(j).to))];
 const now = Date.now();
 const [depRaw, arrRaw] = await Promise.all([
-  fetchBoard(from, "departures", { apiKey: key, minutesAfter: 90 }),
-  fetchBoard(to, "arrivals", { apiKey: key, minutesAfter: 150 }),
+  fetchBoards(from, "departures", { apiKey: key, minutesAfter: 90 }),
+  fetchBoards(to, "arrivals", { apiKey: key, minutesAfter: 150 }),
 ]);
 console.log(`departures: ${depRaw.departures.length} entries at ${depRaw.stops.map((s) => s.stop_id).join(", ")}`);
 console.log(`arrivals:   ${arrRaw.departures.length} entries at ${arrRaw.stops.map((s) => s.stop_id).join(", ")}`);
-if (depRaw.departures.length >= 1000 || arrRaw.departures.length >= 1000) console.warn("WARNING: hit the 1000-entry limit");
+console.log("per stop:", JSON.stringify({ departures: depRaw.counts, arrivals: arrRaw.counts }));
+if (depRaw.truncated.length || arrRaw.truncated.length) console.warn("WARNING: truncated:", depRaw.truncated, arrRaw.truncated);
 
 const departures = normalizeBoard(depRaw, "departures");
 const arrivals = normalizeBoard(arrRaw, "arrivals");

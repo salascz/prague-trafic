@@ -1,6 +1,6 @@
 // UI: wires location, data refresh and rendering together.
 
-import { fetchBoard, ApiError } from "./api.js";
+import { fetchBoards, ApiError } from "./api.js";
 import { demoBoard } from "./demo.js";
 import {
   normalizeBoard,
@@ -132,8 +132,8 @@ async function refresh() {
       inflight = new AbortController();
       const opts = { apiKey: state.settings.apiKey, signal: inflight.signal };
       [depRaw, arrRaw] = await Promise.all([
-        fetchBoard(from, "departures", { ...opts, minutesAfter: 90 }),
-        fetchBoard(to, "arrivals", { ...opts, minutesAfter: 150 }),
+        fetchBoards(from, "departures", { ...opts, minutesAfter: 90 }),
+        fetchBoards(to, "arrivals", { ...opts, minutesAfter: 150 }),
       ]);
     }
     const departures = normalizeBoard(depRaw, "departures");
@@ -150,6 +150,8 @@ async function refresh() {
       fetchedAt: now,
       demo: isDemo(),
       unknownNames: [...from, ...to].filter((n) => !known.has(n)),
+      truncated: [...new Set([...(depRaw.truncated ?? []), ...(arrRaw.truncated ?? [])])],
+      counts: { departures: depRaw.counts, arrivals: arrRaw.counts },
     };
     state.error = null;
     state.retryAt = 0;
@@ -255,6 +257,10 @@ function renderBanner() {
   }
   if (state.boards?.unknownNames?.length) {
     parts.push(`Unknown stop names: ${state.boards.unknownNames.map(esc).join(", ")}. Check them in Settings.`);
+    cls ||= "error";
+  }
+  if (state.boards?.truncated?.length) {
+    parts.push(`Some later departures may be missing (too many at ${state.boards.truncated.map(esc).join(", ")}).`);
     cls ||= "error";
   }
   if (state.boards && !state.boards.demo && Date.now() - state.boards.fetchedAt > STALE_MS) {
