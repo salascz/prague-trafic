@@ -31,6 +31,8 @@ import {
 import { showMap, mapReady, updateMap, updateVehicles, showVehicleRoute, clearVehicleRoute, panTo } from "./map.js";
 import { icon } from "./icons.js";
 import { distanceMeters } from "./geo.js";
+import { createEditor } from "./editor.js";
+import { unknownStops } from "./stops.js";
 import { lineColor, typeLabel } from "./lines.js";
 
 const $ = (id) => document.getElementById(id);
@@ -327,6 +329,12 @@ function renderTabs() {
       .map((j) => `<button role="tab" data-id="${esc(j.id)}" aria-selected="${j.id === state.journeyId}">${esc(j.name)}</button>`)
       .join(""),
   );
+  const tabs = $("journeys");
+  tabs.classList.toggle("scrolls", tabs.scrollWidth > tabs.clientWidth + 1);
+  if (tabs.dataset.shown !== state.journeyId) {
+    tabs.dataset.shown = state.journeyId;
+    tabs.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
 }
 
 function renderStatus(start) {
@@ -354,8 +362,11 @@ function renderStatus(start) {
 function renderNotices() {
   const items = [];
   if (state.error) items.push(["error", "circle-alert", esc(state.error)]);
-  if (state.boards?.unknownNames?.length)
-    items.push(["error", "circle-alert", `Unknown stop names: ${state.boards.unknownNames.map(esc).join(", ")}. Check them in Settings.`]);
+  const unknown = [...new Set(state.boards?.unknownNames ?? [])];
+  if (unknown.length && state.boards.demo)
+    items.push(["info", "info", `Demo data only covers the default journeys, not ${unknown.map(esc).join(", ")}.`]);
+  else if (unknown.length)
+    items.push(["error", "circle-alert", `Unknown stop names: ${unknown.map(esc).join(", ")}. Check them in Settings.`]);
   if (state.boards?.truncated?.length)
     items.push(["error", "triangle-alert", `Some later departures may be missing at ${state.boards.truncated.map(esc).join(", ")}.`]);
   if (state.boards && !state.boards.demo && Date.now() - state.boards.fetchedAt > STALE_MS)
@@ -753,13 +764,16 @@ function tick() {
 
 // ---------- settings ----------
 
+const editor = createEditor($("journey-editor"), { near: () => usablePosition(), distance: distanceMeters });
+
 function openSettings() {
   const s = state.settings;
   $("api-key").value = s.apiKey;
   $("use-location").checked = s.useLocation;
   $("walk-speed").value = ((s.walking.metersPerMinute * 60) / 1000).toFixed(1);
   $("walk-detour").value = s.walking.detourFactor;
-  $("journeys-json").value = JSON.stringify(state.journeys, null, 2);
+  editor.set(state.journeys);
+  $("journeys-text").open = false;
   $("settings-errors").hidden = true;
   $("settings").showModal();
 }
@@ -768,8 +782,13 @@ function saveSettingsFromForm() {
   const errors = [];
   let journeys;
   try {
-    journeys = JSON.parse($("journeys-json").value);
+    // The text view, when open, is what the user is editing.
+    journeys = $("journeys-text").open ? JSON.parse($("journeys-json").value) : editor.get();
     errors.push(...validateJourneys(journeys));
+    if (!errors.length && editor.stopsLoaded()) {
+      const unknown = unknownStops(journeys, editor.stops());
+      if (unknown.length) errors.push(`Not PID stop names: ${unknown.join(", ")}. Pick stops from the suggestions.`);
+    }
   } catch (e) {
     errors.push(`Journeys are not valid JSON: ${e.message}`);
   }
@@ -898,7 +917,26 @@ $("toggle-map").addEventListener("click", () => toggleMap());
 $("open-settings").addEventListener("click", openSettings);
 $("save-settings").addEventListener("click", saveSettingsFromForm);
 $("reset-journeys").addEventListener("click", () => {
+  editor.set(DEFAULT_JOURNEYS);
   $("journeys-json").value = JSON.stringify(DEFAULT_JOURNEYS, null, 2);
+});
+// Switching between the form and the text view carries the edits across.
+$("journeys-text").addEventListener("toggle", () => {
+  if ($("journeys-text").open) {
+    $("journeys-json").value = JSON.stringify(editor.get(), null, 2);
+    $("journey-editor").hidden = true;
+    return;
+  }
+  try {
+    editor.set(JSON.parse($("journeys-json").value));
+    $("settings-errors").hidden = true;
+  } catch (e) {
+    $("journeys-text").open = true;
+    $("settings-errors").textContent = `Journeys are not valid JSON: ${e.message}`;
+    $("settings-errors").hidden = false;
+    return;
+  }
+  $("journey-editor").hidden = false;
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && state.sheet) closeSheet();

@@ -33,7 +33,9 @@ Without a key, the app shows made-up demo data, and so does any address with `?d
 
 ## Configure journeys
 
-Settings → *Journeys (JSON)*. Each journey has an `id`, a `name` and `legs`. Each leg has:
+Settings → *Journeys*. Each journey is a list of legs, one per ride: the stop where you get on, the stop where you get off, and optionally the lines to use. Stop names are picked from a search (diacritics optional; nearby stops first) over the PID stop list in `data/stops.json`. *Add way back* creates the reverse journey. With more journeys than fit, the tabs scroll sideways.
+
+*Edit as text* shows the same journeys as JSON. Each journey has an `id`, a `name` and `legs`. Each leg has:
 
 | field | meaning |
 |---|---|
@@ -42,7 +44,7 @@ Settings → *Journeys (JSON)*. Each journey has an `id`, a `name` and `legs`. E
 | `transferMinutes` | optional: fixed walk before this leg instead of the computed one |
 | `walkMinutes` | optional: walk to this leg's stop when location is off or unavailable |
 
-Unknown stop names are reported at the top of the screen.
+Names that are not PID stops can't be saved.
 
 ## Develop
 
@@ -54,6 +56,7 @@ npm run serve                   # http://localhost:8000/?demo
 node tools/record-boards.mjs    # live check: print itineraries from the real API now
 node tools/record-boards.mjs --save   # also record test/fixtures/live.json for tests
 python3 tools/make-icons.py     # redraw the icons
+python3 tools/make-stops.py stops.txt   # rebuild data/stops.json from PID_GTFS.zip
 ```
 
 The API returns at most 100 entries per request, so boards are read page by page (`offset`); a refresh takes about 10 requests.
