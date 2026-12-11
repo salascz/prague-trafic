@@ -30,6 +30,7 @@ import {
 } from "./config.js";
 import { showMap, mapReady, updateMap, updateVehicles, showVehicleRoute, clearVehicleRoute, panTo } from "./map.js";
 import { icon } from "./icons.js";
+import { distanceMeters } from "./geo.js";
 import { lineColor, typeLabel } from "./lines.js";
 
 const $ = (id) => document.getElementById(id);
@@ -44,6 +45,9 @@ const JOURNEY_TIE_M = 300;
 const NEW_SESSION_MS = 5 * 60_000;
 const STALE_MS = 2 * 60_000;
 const MAX_CONNECTIONS = 6;
+// Trains start their run far out (Benešov, Milovice: 30+ km), so look wide for vehicles.
+const VEHICLE_SEARCH_METERS = 45_000;
+const VEHICLE_NEARBY_METERS = 6_000;
 // Connections you would normally just miss, offered under "Earlier" in case they run late.
 const MISSED_CONNECTIONS = 2;
 // Rough average speeds (m/min) to spot a vehicle that cannot make its departure time.
@@ -204,14 +208,19 @@ async function refreshVehicles() {
     state.vehicles = null;
     return;
   }
+  const points = [...stops().values(), usablePosition()].filter(Boolean);
   try {
     let geo;
     if (isDemo()) geo = demoVehicles(Date.now());
     else {
-      const points = [...stops().values(), usablePosition()].filter(Boolean);
-      geo = await fetchVehicles(routes, boundingBox(points, 6000), { apiKey: state.settings.apiKey });
+      geo = await fetchVehicles(routes, boundingBox(points, VEHICLE_SEARCH_METERS), { apiKey: state.settings.apiKey });
     }
-    state.vehicles = { list: normalizeVehicles(geo).filter((v) => routes.includes(v.route)), fetchedAt: Date.now() };
+    // Your own rides are kept wherever they are (an S9 can be 30 km out when it
+    // matters); other vehicles only near the stops, so the map stays readable.
+    const yours = new Set(plan.optionsPerLeg.flat().map((o) => o.dep.tripId));
+    const near = (v) => points.some((p) => distanceMeters(v, p) <= VEHICLE_NEARBY_METERS);
+    const list = normalizeVehicles(geo).filter((v) => routes.includes(v.route) && (yours.has(v.tripId) || near(v)));
+    state.vehicles = { list, fetchedAt: Date.now() };
   } catch (e) {
     if (e.name === "AbortError") return;
     state.vehicles = { list: [], fetchedAt: Date.now(), error: e.message };
