@@ -261,7 +261,10 @@ function renderBanner() {
     parts.push(`Showing data from ${fmtTime(state.boards.fetchedAt)}: no fresh data since then.`);
     cls ||= "error";
   }
-  if (isDemo()) {
+  if (FORCE_DEMO) {
+    parts.push('Demo data (made up), because the address ends with <b>?demo</b>. <a href="./">Open without it</a> for live departures.');
+    cls ||= "demo";
+  } else if (isDemo()) {
     parts.push("Demo data (made up). Add your Golemio API key in Settings to see live departures.");
     cls ||= "demo";
   }
