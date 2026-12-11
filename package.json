@@ -1,0 +1,14 @@
+{
+  "name": "prague-trafic",
+  "private": true,
+  "type": "module",
+  "description": "Live PID departures for a configured commute, as an installable web app.",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "serve": "python3 -m http.server 8000",
+    "record": "node tools/record-boards.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

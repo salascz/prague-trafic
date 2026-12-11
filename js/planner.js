@@ -1,0 +1,270 @@
+// Journey planning on top of PID departure boards. Pure functions, no browser APIs,
+// so everything here is unit-tested in test/planner.test.mjs.
+//
+// A journey is a list of ride legs, each given by stop *names*:
+//   { id, name, legs: [{ from: "Praha-Uhříněves", to: "Praha-Vršovice", routes?: ["S9"], transferMinutes?: 3 }] }
+//
+// Direction is never configured. For each leg the app loads departures at `from`
+// and arrivals at `to`; a trip that appears in both, arriving after it departs,
+// goes the right way. This also yields the arrival time, which chains legs.
+
+import { walkingMinutes, distanceMeters, DEFAULT_WALKING } from "./geo.js";
+
+const MINUTE = 60_000;
+
+const asList = (v) => (Array.isArray(v) ? v : [v]);
+const nfc = (s) => String(s ?? "").normalize("NFC").trim();
+
+function timeOf(ts) {
+  if (!ts) return null;
+  const iso = ts.predicted ?? ts.scheduled;
+  return iso ? Date.parse(iso) : null;
+}
+
+/**
+ * Turn a raw /v2/pid/departureboards response into
+ * { stops: Map<stopId, Stop>, entries: Entry[] }.
+ * `kind` is "departures" or "arrivals": it decides which timestamp is `time`.
+ */
+export function normalizeBoard(raw, kind) {
+  const stops = new Map();
+  for (const s of raw?.stops ?? []) {
+    stops.set(s.stop_id, {
+      id: s.stop_id,
+      name: nfc(s.stop_name),
+      platform: s.platform_code ?? null,
+      lat: s.stop_lat,
+      lon: s.stop_lon,
+    });
+  }
+  const tsKey = kind === "arrivals" ? "arrival_timestamp" : "departure_timestamp";
+  const entries = [];
+  for (const d of raw?.departures ?? []) {
+    const ts = d[tsKey];
+    const time = timeOf(ts);
+    if (time == null || !d.trip?.id) continue;
+    const stop = stops.get(d.stop?.id);
+    entries.push({
+      tripId: d.trip.id,
+      route: d.route?.short_name ?? "?",
+      routeType: d.route?.type ?? null,
+      headsign: d.trip.headsign ?? "",
+      stopId: d.stop?.id,
+      stopName: stop?.name ?? "",
+      // Trains report the track; trams and buses use the stop's platform letter.
+      platform: d.stop?.platform_code ?? stop?.platform ?? null,
+      time,
+      scheduled: ts?.scheduled ? Date.parse(ts.scheduled) : time,
+      hasLive: Boolean(d.delay?.is_available),
+      delaySec: d.delay?.is_available ? d.delay.seconds ?? 0 : null,
+      canceled: Boolean(d.trip.is_canceled),
+      atStop: Boolean(d.trip.is_at_stop),
+    });
+  }
+  entries.sort((a, b) => a.time - b.time);
+  return { stops, entries };
+}
+
+/** Merge several normalized boards' stop maps into one. */
+export function mergeStops(...boards) {
+  const all = new Map();
+  for (const b of boards) for (const [id, s] of b?.stops ?? []) all.set(id, s);
+  return all;
+}
+
+/** All rides for one leg: departures at `from` matched by trip with arrivals at `to`. */
+export function rideOptions(leg, departures, arrivals) {
+  const fromNames = new Set(asList(leg.from).map(nfc));
+  const toNames = new Set(asList(leg.to).map(nfc));
+  const routes = leg.routes?.length ? new Set(leg.routes.map(String)) : null;
+
+  const arrByTrip = new Map();
+  for (const a of arrivals.entries) {
+    if (!toNames.has(a.stopName)) continue;
+    const list = arrByTrip.get(a.tripId) ?? [];
+    list.push(a);
+    arrByTrip.set(a.tripId, list);
+  }
+
+  const options = [];
+  for (const dep of departures.entries) {
+    if (!fromNames.has(dep.stopName)) continue;
+    if (routes && !routes.has(dep.route)) continue;
+    const arr = (arrByTrip.get(dep.tripId) ?? []).find((a) => a.time > dep.time);
+    if (arr) options.push({ dep, arr });
+  }
+  return options.sort((a, b) => a.dep.time - b.dep.time);
+}
+
+/** Nearest stop (by straight line) among stops with one of the given names. */
+export function nearestStop(position, names, stops) {
+  const wanted = new Set(asList(names).map(nfc));
+  let best = null;
+  for (const s of stops.values()) {
+    if (!wanted.has(s.name) || s.lat == null) continue;
+    const meters = distanceMeters(position, s);
+    if (!best || meters < best.meters) best = { stop: s, meters };
+  }
+  return best;
+}
+
+/**
+ * Which leg the user is at: the one whose boarding stop is nearest to them.
+ * Returns { index, meters } or null without a position or known stops.
+ */
+export function detectStartLeg(journey, position, stops) {
+  if (!position) return null;
+  let best = null;
+  journey.legs.forEach((leg, index) => {
+    const near = nearestStop(position, leg.from, stops);
+    if (near && (!best || near.meters < best.meters)) best = { index, meters: near.meters };
+  });
+  return best;
+}
+
+function transferMinutes(leg, fromStop, toStop, walking) {
+  if (Number.isFinite(leg.transferMinutes)) return leg.transferMinutes;
+  if (!fromStop || !toStop || fromStop.id === toStop.id) return 0;
+  return walkingMinutes(fromStop, toStop, walking);
+}
+
+/**
+ * Build up to `max` itineraries for a journey starting at leg `startLeg`.
+ *
+ * - `position` ({lat, lon}) gives the walk to the first boarding stop; without it,
+ *   `firstWalkMinutes` is used (null = unknown: slack is then time to departure).
+ * - `slackMs` on each itinerary is how long the user can wait before leaving.
+ * - Rides that would need negative slack below `graceMs` are skipped.
+ * - Later legs take the earliest ride reachable after the transfer walk.
+ */
+export function planJourney({
+  journey,
+  startLeg = 0,
+  now,
+  position = null,
+  firstWalkMinutes = null,
+  departures,
+  arrivals,
+  walking = DEFAULT_WALKING,
+  maxWalkMeters = 3000,
+  max = 3,
+  graceMs = 0,
+  excludeTrips = null,
+}) {
+  const stops = mergeStops(departures, arrivals);
+  const legs = journey.legs.slice(startLeg);
+  // Rides whose vehicle has already left (see vehicles.js departedTrips) are dropped.
+  const optionsPerLeg = legs.map((leg) =>
+    rideOptions(leg, departures, arrivals).filter((o) => !excludeTrips?.has(o.dep.tripId)),
+  );
+
+  const cancelled = [];
+  const itineraries = [];
+
+  for (const first of optionsPerLeg[0] ?? []) {
+    let walkMin = firstWalkMinutes;
+    let walkMeters = null;
+    const boardStop = stops.get(first.dep.stopId);
+    if (position && boardStop?.lat != null) {
+      walkMeters = distanceMeters(position, boardStop);
+      walkMin = walkMeters > maxWalkMeters ? null : walkingMinutes(position, boardStop, walking);
+    }
+    const leaveAt = first.dep.time - (walkMin ?? 0) * MINUTE;
+    const slackMs = leaveAt - now;
+    if (slackMs < -graceMs) continue;
+    if (first.dep.canceled) {
+      cancelled.push(first.dep);
+      continue;
+    }
+
+    const steps = [{ type: "walk", minutes: walkMin, meters: walkMeters, to: boardStop ?? null }];
+    steps.push({ type: "ride", ...first });
+    let prev = first;
+    let complete = true;
+
+    for (let i = 1; i < legs.length; i++) {
+      const arrStop = stops.get(prev.arr.stopId);
+      let chosen = null;
+      for (const opt of optionsPerLeg[i]) {
+        if (opt.dep.canceled) continue;
+        const walk = transferMinutes(legs[i], arrStop, stops.get(opt.dep.stopId), walking);
+        const readyAt = prev.arr.time + walk * MINUTE;
+        if (opt.dep.time >= readyAt) {
+          chosen = { opt, walk, spareMs: opt.dep.time - readyAt };
+          break;
+        }
+      }
+      if (!chosen) {
+        steps.push({ type: "missing", leg: legs[i] });
+        complete = false;
+        break;
+      }
+      steps.push({
+        type: "walk",
+        minutes: chosen.walk,
+        spareMs: chosen.spareMs,
+        to: stops.get(chosen.opt.dep.stopId) ?? null,
+      });
+      steps.push({ type: "ride", ...chosen.opt });
+      prev = chosen.opt;
+    }
+
+    itineraries.push({
+      leaveAt,
+      slackMs,
+      walkMinutes: walkMin,
+      steps,
+      complete,
+      arrivalAt: complete ? prev.arr.time : null,
+    });
+  }
+
+  // Leaving earlier only to end up on the same final ride gains nothing: keep the
+  // latest-leaving itinerary for each final ride, so the cards show real choices.
+  const lastRideTrip = (it) => it.steps.filter((s) => s.type === "ride").at(-1).dep.tripId;
+  const latestFor = new Map();
+  for (const it of itineraries) {
+    if (!it.complete) continue;
+    const key = lastRideTrip(it);
+    if (!latestFor.has(key) || it.leaveAt > latestFor.get(key).leaveAt) latestFor.set(key, it);
+  }
+  const useful = itineraries.filter((it) => !it.complete || latestFor.get(lastRideTrip(it)) === it);
+
+  return { startLeg, itineraries: useful.slice(0, max), cancelled, optionsPerLeg };
+}
+
+/** Stop names a journey needs on the departure board and the arrival board. */
+export function boardNames(journey, startLeg = 0) {
+  const from = new Set();
+  const to = new Set();
+  for (const leg of journey.legs.slice(startLeg)) {
+    asList(leg.from).forEach((n) => from.add(nfc(n)));
+    asList(leg.to).forEach((n) => to.add(nfc(n)));
+  }
+  return { from: [...from], to: [...to] };
+}
+
+/** Validate a journeys config; returns a list of human-readable problems. */
+export function validateJourneys(journeys) {
+  const problems = [];
+  if (!Array.isArray(journeys) || journeys.length === 0) return ["Add at least one journey."];
+  const ids = new Set();
+  journeys.forEach((j, ji) => {
+    const where = `Journey ${ji + 1}${j?.name ? ` (${j.name})` : ""}`;
+    if (!j || typeof j !== "object") return problems.push(`${where}: not an object.`);
+    if (!j.id) problems.push(`${where}: missing "id".`);
+    else if (ids.has(j.id)) problems.push(`${where}: duplicate id "${j.id}".`);
+    ids.add(j.id);
+    if (!j.name) problems.push(`${where}: missing "name".`);
+    if (!Array.isArray(j.legs) || j.legs.length === 0) return problems.push(`${where}: needs at least one leg.`);
+    j.legs.forEach((leg, li) => {
+      const lw = `${where}, leg ${li + 1}`;
+      if (!leg?.from || asList(leg.from).some((n) => !nfc(n))) problems.push(`${lw}: missing "from".`);
+      if (!leg?.to || asList(leg.to).some((n) => !nfc(n))) problems.push(`${lw}: missing "to".`);
+      if (leg?.routes != null && !Array.isArray(leg.routes)) problems.push(`${lw}: "routes" must be a list.`);
+      if (leg?.transferMinutes != null && !Number.isFinite(leg.transferMinutes))
+        problems.push(`${lw}: "transferMinutes" must be a number.`);
+    });
+  });
+  return problems;
+}
