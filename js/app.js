@@ -44,6 +44,8 @@ const JOURNEY_TIE_M = 300;
 const NEW_SESSION_MS = 5 * 60_000;
 const STALE_MS = 2 * 60_000;
 const MAX_CONNECTIONS = 6;
+// Connections you would normally just miss, offered under "Earlier" in case they run late.
+const MISSED_CONNECTIONS = 2;
 // Rough average speeds (m/min) to spot a vehicle that cannot make its departure time.
 const SPEED_M_PER_MIN = { 0: 300, 1: 600, 2: 1000, 3: 350 };
 
@@ -64,6 +66,8 @@ const state = {
   vehicles: null,
   selectedTrip: null, // first ride's trip id of the connection being shown
   sheet: null, // { vehicleId, loading, detail, error }
+  pins: null, // rides chosen by hand after a transfer: { firstTrip, legs: { [legIndex]: tripId } }
+  altOpen: null, // leg index whose "Change" list is open
 };
 
 state.journeyId = state.journeys.some((j) => j.id === loadLastJourney()) ? loadLastJourney() : state.journeys[0].id;
@@ -152,7 +156,7 @@ async function refresh() {
       const opts = { apiKey: state.settings.apiKey, signal: inflight.signal };
       [depRaw, arrRaw] = await Promise.all([
         fetchBoards(from, "departures", { ...opts, minutesAfter: 90 }),
-        fetchBoards(to, "arrivals", { ...opts, minutesAfter: 150 }),
+        fetchBoards(to, "arrivals", { ...opts, minutesAfter: 120 }),
       ]);
     }
     const departures = normalizeBoard(depRaw, "departures");
@@ -255,7 +259,7 @@ function startLeg() {
 function computePlan(start = startLeg()) {
   const j = journey();
   const leg = j.legs[start.index];
-  const gone = state.vehicles ? departedTrips(state.vehicles.list, state.boards.departures, stops()) : null;
+  const gone = state.vehicles ? departedTrips(state.vehicles.list, state.boards.departures, stops(), Date.now()) : null;
   return planJourney({
     journey: j,
     startLeg: start.index,
@@ -268,6 +272,8 @@ function computePlan(start = startLeg()) {
     max: MAX_CONNECTIONS,
     graceMs: 60_000,
     excludeTrips: gone,
+    missedMax: MISSED_CONNECTIONS,
+    pins: state.pins,
   });
 }
 
@@ -374,7 +380,8 @@ function liveChip(step, vehicle, now) {
   const { dep } = step;
   let text;
   let warn = false;
-  if (vehicle.progress === "at-stop") text = "at the stop";
+  if (vehicle.progress === "not-started") text = "on its previous run";
+  else if (vehicle.progress === "at-stop") text = "at the stop";
   else if (vehicle.metersToStop != null) {
     text = `${fmtMeters(vehicle.metersToStop)} away`;
     const speed = SPEED_M_PER_MIN[dep.routeType] ?? 350;
@@ -387,8 +394,27 @@ function liveChip(step, vehicle, now) {
   return `<button class="live-chip${warn ? " warn" : ""}" data-vehicle="${esc(vehicle.vehicleId)}">${icon("radio")}Live · ${text}</button>`;
 }
 
+function altsHtml(step) {
+  if (state.altOpen !== step.legIndex) return "";
+  return `<div class="alts" role="listbox">${step.alternatives
+    .map((a) => {
+      const d = a.opt.dep;
+      const chosen = d.tripId === step.dep.tripId;
+      const spare = Math.round(a.spareMs / 60_000);
+      const note = a.spareMs < 0 ? `<span class="alt-note bad">${Math.max(1, Math.ceil(-a.spareMs / 60_000))} min short</span>` : `<span class="alt-note">${spare} min spare</span>`;
+      return `<button class="alt" role="option" aria-selected="${chosen}" data-alt-pick="${step.legIndex}" data-trip="${esc(d.tripId)}">
+        <span class="badge" style="${lineStyle(d.routeType, d.route)}">${esc(d.route)}</span>
+        <span class="alt-time">${fmtTime(d.scheduled)}</span>${fmtDelay(d)}${note}</button>`;
+    })
+    .join("")}</div>`;
+}
+
 function rideHtml(step, vehicle, now) {
   const { dep, arr } = step;
+  const canChange = (step.alternatives?.length ?? 0) > 1;
+  const change = canChange
+    ? `<button class="change-btn" data-alt-toggle="${step.legIndex}" aria-expanded="${state.altOpen === step.legIndex}">${step.pinned ? "Chosen · change" : "Change"}</button>`
+    : "";
   const style = lineStyle(dep.routeType, dep.route);
   const platform = platformText(dep.platform, dep.routeType);
   return `
@@ -404,8 +430,10 @@ function rideHtml(step, vehicle, now) {
         <span class="badge">${esc(dep.route)}</span>
         <span class="headsign">${icon("arrow-right")}${esc(dep.headsign)}</span>
         ${liveChip(step, vehicle, now)}
+        ${change}
       </div>
     </li>
+    ${canChange && state.altOpen === step.legIndex ? `<li class="seg alts-row" style="${style}"><span class="time-col"></span><span class="rail"></span><div class="body">${altsHtml(step)}</div></li>` : ""}
     <li class="seg stop alight" style="${style}">
       <span class="time-col">${fmtTime(arr.time)}</span>
       <span class="rail"><i></i></span>
@@ -422,18 +450,24 @@ function walkHtml(step, isFirst) {
     const dist = step.meters != null ? ` · ${fmtMeters(step.meters)}` : "";
     return walkSeg(`Walk ${step.minutes} min${dist}`);
   }
-  const spare = Math.floor((step.spareMs ?? 0) / 60_000);
   const what = step.minutes === 0 ? "Change on the same platform" : `Walk ${step.minutes} min`;
+  if ((step.spareMs ?? 0) < 0) {
+    const short = Math.max(1, Math.ceil(-step.spareMs / 60_000));
+    return walkSeg(`${what} <span class="spare short">${short} min short: hurry, or hope it's late</span>`);
+  }
+  const spare = Math.floor(step.spareMs / 60_000);
   return walkSeg(`${what} <span class="spare${spare < 2 ? " tight" : ""}">${spare} min to spare</span>`);
 }
 
 function urgency(it, now) {
   const slack = it.walkMinutes != null ? it.leaveAt - now : firstRide(it).dep.time - now;
+  if (it.missed) return { slack, cls: "late missed" };
   return { slack, cls: slack < 0 ? "late" : slack < 2 * 60_000 ? "soon" : "" };
 }
 
 function countdownLabel(it, now) {
   const { slack } = urgency(it, now);
+  if (it.missed) return ["Only if it's late", slack < 0 ? `−${fmtCountdown(-slack)}` : fmtCountdown(slack)];
   if (it.walkMinutes != null) {
     if (slack < 0) return ["Hurry", `−${fmtCountdown(-slack)}`];
     if (slack < 30_000) return ["Leave", "now"];
@@ -449,8 +483,9 @@ function tripHtml(plan, index, now, vehicleByTrip) {
   const start = it.walkMinutes != null ? it.leaveAt : ride0.dep.time;
   const duration = it.arrivalAt ? Math.round((it.arrivalAt - start) / 60_000) : null;
   const { cls } = urgency(it, now);
-  const hint =
-    it.walkMinutes != null
+  const hint = it.missed
+    ? `You would reach ${esc(ride0.dep.stopName)} about ${Math.max(1, Math.round(-it.slackMs / 60_000))} min after it is due. Check the live position.`
+    : it.walkMinutes != null
       ? `Leave at ${fmtTime(it.leaveAt)} for the ${typeLabel(ride0.dep.routeType).toLowerCase()} at ${fmtTime(ride0.dep.time)}`
       : `${typeLabel(ride0.dep.routeType)} ${esc(ride0.dep.route)} from ${esc(ride0.dep.stopName)}`;
 
@@ -491,7 +526,7 @@ function laterHtml(plan, index) {
   return `<div class="later"><span class="label">Departures</span>${plan.itineraries
     .map((it, i) => {
       const r = firstRide(it).dep;
-      return `<button data-pick="${i}" aria-current="${i === index}"><span class="badge" style="${lineStyle(r.routeType, r.route)}">${esc(r.route)}</span>${fmtTime(r.time)}</button>`;
+      return `<button data-pick="${i}" aria-current="${i === index}"${it.missed ? ' class="missed" title="Only if it runs late"' : ""}><span class="badge" style="${lineStyle(r.routeType, r.route)}">${esc(r.route)}</span>${fmtTime(r.scheduled)}</button>`;
     })
     .join("")}</div>`;
 }
@@ -517,7 +552,8 @@ function renderTrip(start) {
   // Keep showing the chosen connection; when it is gone, fall back to the first.
   let index = plan.itineraries.findIndex((it) => firstRide(it).dep.tripId === state.selectedTrip);
   if (index < 0) {
-    index = 0;
+    // Default: the first connection you can comfortably catch (missed ones come before it).
+    index = Math.max(0, plan.itineraries.findIndex((it) => !it.missed));
     state.selectedTrip = null;
   }
   view = { itinerary: plan.itineraries[index] };
@@ -612,7 +648,14 @@ function renderSheet(vehicles) {
     let yours = "";
     if (v?.trip) {
       const stop = v.trip.boardStop;
-      const where = v.progress === "at-stop" ? ", now at the stop" : v.metersToStop != null ? `, now ${fmtMeters(v.metersToStop)} away` : "";
+      const where =
+        v.progress === "not-started"
+          ? ", still finishing its previous run"
+          : v.progress === "at-stop"
+            ? ", now at the stop"
+            : v.metersToStop != null
+              ? `, now ${fmtMeters(v.metersToStop)} away`
+              : "";
       yours = `<div class="yours">Your ride: boards at <b>${esc(stop?.name ?? "")}${stop?.platform ? ` ${esc(stop.platform)}` : ""}</b> at ${fmtTime(v.trip.depTime)}${where}.</div>`;
     }
     const mineName = v?.trip?.boardStop?.name;
@@ -689,8 +732,8 @@ function tick() {
     const card = document.querySelector(".trip");
     const { cls } = urgency(view.itinerary, now);
     if (card) {
-      card.classList.toggle("soon", cls === "soon");
-      card.classList.toggle("late", cls === "late");
+      const classes = cls.split(" ");
+      for (const c of ["soon", "late", "missed"]) card.classList.toggle(c, classes.includes(c));
     }
   }
   const age = document.querySelector("[data-age]");
@@ -777,6 +820,8 @@ $("journeys").addEventListener("click", (e) => {
   state.journeyId = id;
   state.pinnedLeg = null;
   state.selectedTrip = null;
+  state.pins = null;
+  state.altOpen = null;
   saveLastJourney(id);
   render();
   refreshVehicles();
@@ -789,17 +834,41 @@ $("legs").addEventListener("click", (e) => {
   // Tapping the pinned leg again goes back to automatic.
   state.pinnedLeg = state.pinnedLeg === i ? null : i;
   state.selectedTrip = null;
+  state.pins = null;
+  state.altOpen = null;
   render();
 });
 
 $("trip").addEventListener("click", (e) => {
   const veh = e.target.closest("[data-vehicle]");
   if (veh) return openVehicle(veh.dataset.vehicle);
+  const toggle = e.target.closest("[data-alt-toggle]");
+  if (toggle) {
+    const leg = Number(toggle.dataset.altToggle);
+    state.altOpen = state.altOpen === leg ? null : leg;
+    return render();
+  }
+  const alt = e.target.closest("[data-alt-pick]");
+  if (alt) {
+    const leg = Number(alt.dataset.altPick);
+    const it = view?.itinerary;
+    if (!it) return;
+    const firstTrip = firstRide(it).dep.tripId;
+    const legs = state.pins?.firstTrip === firstTrip ? { ...state.pins.legs } : {};
+    legs[leg] = alt.dataset.trip;
+    // Rides after the changed one are re-chained automatically.
+    for (const k of Object.keys(legs)) if (Number(k) > leg) delete legs[k];
+    state.pins = { firstTrip, legs };
+    state.selectedTrip = firstTrip;
+    state.altOpen = null;
+    return render();
+  }
   const page = e.target.closest("[data-page]");
   const pick = e.target.closest("[data-pick]");
   if (!page && !pick) return;
   const plan = computePlan();
-  const current = Math.max(0, plan.itineraries.findIndex((it) => firstRide(it).dep.tripId === state.selectedTrip));
+  const selected = plan.itineraries.findIndex((it) => firstRide(it).dep.tripId === state.selectedTrip);
+  const current = selected >= 0 ? selected : Math.max(0, plan.itineraries.findIndex((it) => !it.missed));
   const next = pick ? Number(pick.dataset.pick) : current + Number(page.dataset.page);
   const it = plan.itineraries[Math.min(Math.max(next, 0), plan.itineraries.length - 1)];
   state.selectedTrip = it ? firstRide(it).dep.tripId : null;
@@ -836,6 +905,8 @@ document.addEventListener("visibilitychange", () => {
     state.autoChosen = false;
     state.pinnedLeg = null;
     state.selectedTrip = null;
+    state.pins = null;
+    state.altOpen = null;
   }
   state.hiddenAt = null;
   startLocation();

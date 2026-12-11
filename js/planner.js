@@ -135,7 +135,11 @@ function transferMinutes(leg, fromStop, toStop, walking) {
  *   `firstWalkMinutes` is used (null = unknown: slack is then time to departure).
  * - `slackMs` on each itinerary is how long the user can wait before leaving.
  * - Rides that would need negative slack below `graceMs` are skipped.
- * - Later legs take the earliest ride reachable after the transfer walk.
+ * - Later legs take the earliest ride reachable after the transfer walk, unless
+ *   `pins` ({ firstTrip, legs: { [legIndex]: tripId } }) names another ride for the
+ *   connection starting with `firstTrip`: then that one is used, even with negative spare.
+ * - Up to `missedMax` connections you would normally miss are included first, flagged
+ *   `missed`, so you can still go for one when it runs late.
  */
 export function planJourney({
   journey,
@@ -150,6 +154,8 @@ export function planJourney({
   max = 3,
   graceMs = 0,
   excludeTrips = null,
+  missedMax = 0,
+  pins = null,
 }) {
   const stops = mergeStops(departures, arrivals);
   const legs = journey.legs.slice(startLeg);
@@ -159,7 +165,20 @@ export function planJourney({
   );
 
   const cancelled = [];
-  const itineraries = [];
+  const catchable = [];
+  const missed = [];
+
+  // Rides of leg i (i >= 1) you can still board after arriving with `prev`:
+  // each with the transfer walk and the time to spare (negative = you would have to run).
+  const transferChoices = (i, prev) => {
+    const arrStop = stops.get(prev.arr.stopId);
+    return optionsPerLeg[i]
+      .filter((opt) => !opt.dep.canceled && opt.dep.time > prev.arr.time)
+      .map((opt) => {
+        const walk = transferMinutes(legs[i], arrStop, stops.get(opt.dep.stopId), walking);
+        return { opt, walk, spareMs: opt.dep.time - (prev.arr.time + walk * MINUTE) };
+      });
+  };
 
   for (const first of optionsPerLeg[0] ?? []) {
     let walkMin = firstWalkMinutes;
@@ -171,29 +190,23 @@ export function planJourney({
     }
     const leaveAt = first.dep.time - (walkMin ?? 0) * MINUTE;
     const slackMs = leaveAt - now;
-    if (slackMs < -graceMs) continue;
+    const isMissed = slackMs < -graceMs;
     if (first.dep.canceled) {
-      cancelled.push(first.dep);
+      if (!isMissed) cancelled.push(first.dep);
       continue;
     }
 
     const steps = [{ type: "walk", minutes: walkMin, meters: walkMeters, to: boardStop ?? null }];
-    steps.push({ type: "ride", ...first });
+    steps.push({ type: "ride", legIndex: startLeg, ...first });
     let prev = first;
     let complete = true;
+    // A pinned ride for a later leg applies only to the connection it was chosen in.
+    const legPins = pins && pins.firstTrip === first.dep.tripId ? pins.legs : null;
 
     for (let i = 1; i < legs.length; i++) {
-      const arrStop = stops.get(prev.arr.stopId);
-      let chosen = null;
-      for (const opt of optionsPerLeg[i]) {
-        if (opt.dep.canceled) continue;
-        const walk = transferMinutes(legs[i], arrStop, stops.get(opt.dep.stopId), walking);
-        const readyAt = prev.arr.time + walk * MINUTE;
-        if (opt.dep.time >= readyAt) {
-          chosen = { opt, walk, spareMs: opt.dep.time - readyAt };
-          break;
-        }
-      }
+      const choices = transferChoices(i, prev);
+      const pinned = legPins?.[startLeg + i];
+      const chosen = (pinned && choices.find((c) => c.opt.dep.tripId === pinned)) || choices.find((c) => c.spareMs >= 0);
       if (!chosen) {
         steps.push({ type: "missing", leg: legs[i] });
         complete = false;
@@ -205,32 +218,41 @@ export function planJourney({
         spareMs: chosen.spareMs,
         to: stops.get(chosen.opt.dep.stopId) ?? null,
       });
-      steps.push({ type: "ride", ...chosen.opt });
+      // Alternatives around the chosen ride, for picking another one by hand.
+      const at = choices.indexOf(chosen);
+      const alternatives = choices.slice(Math.max(0, at - 2), at + 4);
+      steps.push({ type: "ride", legIndex: startLeg + i, pinned: Boolean(pinned && chosen.opt.dep.tripId === pinned), alternatives, ...chosen.opt });
       prev = chosen.opt;
     }
 
-    itineraries.push({
+    (isMissed ? missed : catchable).push({
       leaveAt,
       slackMs,
       walkMinutes: walkMin,
       steps,
       complete,
+      missed: isMissed,
       arrivalAt: complete ? prev.arr.time : null,
     });
   }
 
   // Leaving earlier only to end up on the same final ride gains nothing: keep the
   // latest-leaving itinerary for each final ride, so the cards show real choices.
+  // Rides chosen by hand (pinned) always stay.
   const lastRideTrip = (it) => it.steps.filter((s) => s.type === "ride").at(-1).dep.tripId;
+  const isPinned = (it) => it.steps.some((s) => s.pinned);
   const latestFor = new Map();
-  for (const it of itineraries) {
+  for (const it of catchable) {
     if (!it.complete) continue;
     const key = lastRideTrip(it);
     if (!latestFor.has(key) || it.leaveAt > latestFor.get(key).leaveAt) latestFor.set(key, it);
   }
-  const useful = itineraries.filter((it) => !it.complete || latestFor.get(lastRideTrip(it)) === it);
+  const useful = catchable.filter((it) => !it.complete || isPinned(it) || latestFor.get(lastRideTrip(it)) === it);
 
-  return { startLeg, itineraries: useful.slice(0, max), cancelled, optionsPerLeg };
+  // Connections you would normally miss, closest first in time order, for when the
+  // vehicle is late: they come before the catchable ones.
+  const earlier = missedMax > 0 ? missed.slice(-missedMax) : [];
+  return { startLeg, itineraries: [...earlier, ...useful.slice(0, max)], cancelled, optionsPerLeg };
 }
 
 /** Stop names a journey needs on the departure board and the arrival board. */

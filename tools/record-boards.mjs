@@ -34,10 +34,11 @@ const to = [...new Set(DEFAULT_JOURNEYS.flatMap((j) => boardNames(j).to))];
 const now = Date.now();
 const [depRaw, arrRaw] = await Promise.all([
   fetchBoards(from, "departures", { apiKey: key, minutesAfter: 90 }),
-  fetchBoards(to, "arrivals", { apiKey: key, minutesAfter: 150 }),
+  fetchBoards(to, "arrivals", { apiKey: key, minutesAfter: 120 }),
 ]);
 console.log(`departures: ${depRaw.departures.length} entries at ${depRaw.stops.map((s) => s.stop_id).join(", ")}`);
 console.log(`arrivals:   ${arrRaw.departures.length} entries at ${arrRaw.stops.map((s) => s.stop_id).join(", ")}`);
+console.log(`requests: ${depRaw.requests + arrRaw.requests}`);
 console.log("per stop:", JSON.stringify({ departures: depRaw.counts, arrivals: arrRaw.counts }));
 if (depRaw.truncated.length || arrRaw.truncated.length) console.warn("WARNING: truncated:", depRaw.truncated, arrRaw.truncated);
 

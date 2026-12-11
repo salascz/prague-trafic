@@ -13,7 +13,8 @@ Example: getting off the train at Praha-Vršovice, it shows "Leave in 2:40 · wa
 - **Where you are in the journey**: the app starts the journey at the leg whose boarding stop is nearest to you, and picks the journey the same way (near Výtoň → *Home*, near Uhříněves → *To work*; at Vršovice, where both change, it keeps the last one used). Tap a "Start at" chip to choose a leg by hand; tap it again to go back to automatic.
 - **One connection at a time**: the first one you can still catch, as a timeline (walk → ride → transfer → ride). Use *Earlier* / *Next* or the departure chips to see others.
 - **Live vehicles**: your train or tram shows "Live · 2.3 km away" on the card (or "running late" when it cannot make its time). Tap it, or any vehicle on the map, for details: model, fleet number, low-floor, air-conditioning, USB, delay, how fresh the position is, next stops with live times, and its route on the map.
-- **Rides that already left are dropped**: if the vehicle is heading away from your stop, the app moves on to the next connection, even if the departure board still lists it.
+- **Going for an earlier one**: *Earlier* also shows up to two connections you would normally just miss ("Only if it's late"), with the live position so you can judge. After a transfer, **Change** lets you pick another tram or train, including one you would have to hurry for ("1 min short"); the rest of the journey re-chains from it.
+- **Rides that already left are dropped**: if the vehicle is heading away from your stop within 3 minutes of its departure, the app moves on to the next connection, even if the departure board still lists it. (Further ahead, a vehicle heading away is usually still finishing its previous run; those show as "on its previous run".)
 - Data refreshes every 20 s while the app is open, and the countdown ticks every second. Light and dark themes follow the phone's setting.
 
 ## Use it on the iPhone
@@ -54,6 +55,8 @@ node tools/record-boards.mjs    # live check: print itineraries from the real AP
 node tools/record-boards.mjs --save   # also record test/fixtures/live.json for tests
 python3 tools/make-icons.py     # redraw the icons
 ```
+
+The API returns at most 100 entries per request, so boards are read page by page (`offset`); a refresh takes about 10 requests.
 
 The live tools read the key from `GOLEMIO_API_KEY` or `~/.config/prague-trafic/golemio.key`. Never commit a key.
 

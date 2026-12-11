@@ -204,3 +204,27 @@ test("an earlier first ride that reaches the same final ride is dropped", () => 
   const { itineraries } = planJourney({ journey, now: T0, departures: deps, arrivals: arrs });
   assert.deepEqual(itineraries.map((i) => i.steps[1].dep.tripId), ["tB"]);
 });
+
+test("missed connections come first when asked for, flagged", () => {
+  const now = T0 + 6 * 60_000; // s9a left at :05 in the timetable, but the board still lists it
+  const { itineraries } = planJourney({ journey: JOURNEY, now, departures: DEPARTURES, arrivals: ARRIVALS, missedMax: 2 });
+  assert.deepEqual(itineraries.map((i) => [i.steps[1].dep.tripId, i.missed]), [["s9a", true], ["s9b", false]]);
+  assert.ok(itineraries[0].slackMs < 0);
+  // Not asked for: only catchable ones.
+  const plain = planJourney({ journey: JOURNEY, now, departures: DEPARTURES, arrivals: ARRIVALS });
+  assert.deepEqual(plain.itineraries.map((i) => i.steps[1].dep.tripId), ["s9b"]);
+});
+
+test("a pinned tram after the train is used even with negative spare; alternatives are listed", () => {
+  // Train s9a arrives :19, walk 3 -> ready :22. Default tram t7b (:22). Pin t7a (:20): 2 min short.
+  const pins = { firstTrip: "s9a", legs: { 1: "t7a" } };
+  const { itineraries } = planJourney({ journey: JOURNEY, now: T0, departures: DEPARTURES, arrivals: ARRIVALS, pins });
+  const [first, second] = itineraries;
+  const tram = first.steps.find((s) => s.type === "ride" && s.legIndex === 1);
+  assert.equal(tram.dep.tripId, "t7a");
+  assert.equal(tram.pinned, true);
+  assert.equal(first.steps[2].spareMs, -2 * 60_000);
+  assert.deepEqual(tram.alternatives.map((a) => a.opt.dep.tripId), ["t7a", "t7b", "t7c", "t7d"]);
+  // The pin does not leak into another connection.
+  assert.equal(second.steps.filter((s) => s.type === "ride").every((s) => !s.pinned), true);
+});
