@@ -13,12 +13,12 @@ const STOPS = {
 
 // calls: [stopId, minutes after the trip's first listed call, train track or null]
 const LINES = [
-  { route: "S9", type: 2, headsign: "Praha hl.n.", every: 30, phase: 7, calls: [["U461Z301", 0, "2"], ["U463Z301", 14, "3"]] },
-  { route: "R17", type: 2, headsign: "Praha hl.n.", every: 60, phase: 22, calls: [["U461Z301", 0, "2"], ["U463Z301", 11, "1"]] },
-  { route: "S9", type: 2, headsign: "Benešov u Prahy", every: 30, phase: 19, calls: [["U463Z301", 0, "4"], ["U461Z301", 14, "1"]] },
-  { route: "R17", type: 2, headsign: "České Budějovice", every: 60, phase: 41, calls: [["U463Z301", 0, "2"], ["U461Z301", 11, "1"]] },
-  { route: "7", type: 0, headsign: "Kotlářka", every: 8, phase: 3, calls: [["U463Z1P", 0], ["U878Z1P", 9]] },
-  { route: "7", type: 0, headsign: "Lehovec", every: 8, phase: 5, calls: [["U878Z2P", 0], ["U463Z2P", 9]] },
+  { route: "S9", type: 2, headsign: "Praha hl.n.", every: 30, phase: 7, from: 120, speed: 900, calls: [["U461Z301", 0, "2"], ["U463Z301", 14, "3"]] },
+  { route: "R17", type: 2, headsign: "Praha hl.n.", every: 60, phase: 22, from: 120, speed: 1000, calls: [["U461Z301", 0, "2"], ["U463Z301", 11, "1"]] },
+  { route: "S9", type: 2, headsign: "Benešov u Prahy", every: 30, phase: 19, from: 330, speed: 700, calls: [["U463Z301", 0, "4"], ["U461Z301", 14, "1"]] },
+  { route: "R17", type: 2, headsign: "České Budějovice", every: 60, phase: 41, from: 330, speed: 800, calls: [["U463Z301", 0, "2"], ["U461Z301", 11, "1"]] },
+  { route: "7", type: 0, headsign: "Kotlářka", every: 8, phase: 3, from: 95, speed: 280, calls: [["U463Z1P", 0], ["U878Z1P", 9]] },
+  { route: "7", type: 0, headsign: "Lehovec", every: 8, phase: 5, from: 250, speed: 280, calls: [["U878Z2P", 0], ["U463Z2P", 9]] },
 ];
 
 function delayFor(seed) {
@@ -70,4 +70,53 @@ export function demoBoard(names, mode, now = Date.now()) {
     departures,
     infotexts: [],
   };
+}
+
+/**
+ * Made-up vehicle positions (GeoJSON like /v2/public/vehiclepositions) for the demo trips:
+ * approaching the first stop for up to 25 minutes, then moving between its stops.
+ */
+export function demoVehicles(now = Date.now()) {
+  const dayStart = new Date(now);
+  dayStart.setHours(0, 0, 0, 0);
+  const features = [];
+  const typeName = { 0: "tram", 2: "train" };
+  for (const line of LINES) {
+    for (let start = line.phase; start < 24 * 60; start += line.every) {
+      const delay = delayFor(start + line.phase * 7) ?? 0;
+      const base = dayStart.getTime() + start * 60_000 + delay * 1000;
+      const calls = line.calls.map(([id, offset]) => ({ stop: STOPS[id], at: base + offset * 60_000 }));
+      const first = calls[0];
+      const last = calls.at(-1);
+      if (now < first.at - 25 * 60_000 || now > last.at) continue;
+      let lat;
+      let lon;
+      let bearing;
+      if (now < first.at) {
+        const meters = ((first.at - now) / 60_000) * line.speed;
+        const rad = (line.from * Math.PI) / 180;
+        lat = first.stop.stop_lat + (meters * Math.cos(rad)) / 111_320;
+        lon = first.stop.stop_lon + (meters * Math.sin(rad)) / (111_320 * Math.cos((first.stop.stop_lat * Math.PI) / 180));
+        bearing = (line.from + 180) % 360;
+      } else {
+        const f = (now - first.at) / (last.at - first.at);
+        lat = first.stop.stop_lat + f * (last.stop.stop_lat - first.stop.stop_lat);
+        lon = first.stop.stop_lon + f * (last.stop.stop_lon - first.stop.stop_lon);
+        bearing = (Math.atan2(last.stop.stop_lon - first.stop.stop_lon, last.stop.stop_lat - first.stop.stop_lat) * 180) / Math.PI;
+      }
+      features.push({
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [lon, lat] },
+        properties: {
+          gtfs_trip_id: `demo_${line.route}_${line.headsign}_${start}`,
+          gtfs_route_short_name: line.route,
+          route_type: typeName[line.type],
+          bearing: (bearing + 360) % 360,
+          vehicle_id: `demo-${line.route}-${start}`,
+          state_position: "on_track",
+        },
+      });
+    }
+  }
+  return { type: "FeatureCollection", features };
 }

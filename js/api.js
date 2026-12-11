@@ -58,3 +58,22 @@ export async function fetchBoards(names, mode, opts) {
     counts: Object.fromEntries(names.map((n, i) => [n, raws[i].departures?.length ?? 0])),
   };
 }
+
+const VEHICLES = "https://api.golemio.cz/v2/public/vehiclepositions";
+
+/** Live positions of vehicles on the given lines inside a bounding box (GeoJSON). */
+export async function fetchVehicles(routes, boundingBox, { apiKey, signal }) {
+  if (!apiKey) throw new ApiError("No API key set. Add it in Settings.", 401);
+  const params = new URLSearchParams();
+  for (const r of routes) params.append("routeShortName", r);
+  if (boundingBox) params.set("boundingBox", boundingBox);
+  let res;
+  try {
+    res = await fetch(`${VEHICLES}?${params}`, { headers: { "X-Access-Token": apiKey, Accept: "application/json" }, signal });
+  } catch (e) {
+    if (e.name === "AbortError") throw e;
+    throw new ApiError("Network error while loading vehicle positions.", 0);
+  }
+  if (!res.ok) throw new ApiError(`Vehicle positions unavailable (HTTP ${res.status}).`, res.status);
+  return res.json();
+}

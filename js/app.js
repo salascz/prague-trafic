@@ -1,7 +1,8 @@
 // UI: wires location, data refresh and rendering together.
 
-import { fetchBoards, ApiError } from "./api.js";
-import { demoBoard } from "./demo.js";
+import { fetchBoards, fetchVehicles, ApiError } from "./api.js";
+import { demoBoard, demoVehicles } from "./demo.js";
+import { normalizeVehicles, boundingBox, tripsOfInterest, classifyVehicles } from "./vehicles.js";
 import {
   normalizeBoard,
   mergeStops,
@@ -20,7 +21,7 @@ import {
   saveLastJourney,
   DEFAULT_JOURNEYS,
 } from "./config.js";
-import { showMap, updateMap } from "./map.js";
+import { showMap, updateMap, updateVehicles } from "./map.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -57,6 +58,7 @@ const state = {
   retryAt: 0,
   hiddenAt: null,
   mapOpen: false,
+  vehicles: null,
 };
 
 state.journeyId = state.journeys.some((j) => j.id === loadLastJourney()) ? loadLastJourney() : state.journeys[0].id;
@@ -166,6 +168,32 @@ async function refresh() {
     state.loading = false;
     render();
   }
+  if (state.boards && !state.error) refreshVehicles();
+}
+
+// Vehicles of the lines on the cards, in an area around all journey stops.
+// Positions come from the same refresh cycle; a failure here never blocks departures.
+async function refreshVehicles() {
+  const routes = [
+    ...new Set((lastPlan?.itineraries ?? []).flatMap((it) => it.steps.filter((s) => s.type === "ride").map((s) => s.dep.route))),
+  ];
+  if (!routes.length) {
+    state.vehicles = null;
+    return;
+  }
+  try {
+    let geo;
+    if (isDemo()) geo = demoVehicles(Date.now());
+    else {
+      const points = [...stops().values(), usablePosition()].filter(Boolean);
+      geo = await fetchVehicles(routes, boundingBox(points, 6000), { apiKey: state.settings.apiKey });
+    }
+    state.vehicles = { list: normalizeVehicles(geo).filter((v) => routes.includes(v.route)), fetchedAt: Date.now(), error: null };
+  } catch (e) {
+    if (e.name === "AbortError") return;
+    state.vehicles = { list: [], fetchedAt: Date.now(), error: e.message };
+  }
+  render();
 }
 
 function dueForRefresh() {
@@ -311,13 +339,22 @@ function renderContext(start) {
   setHtml($("location"), loc);
 }
 
-function rideHtml(step) {
+function liveHtml(v) {
+  if (!v) return "";
+  const stop = v.trip.boardStop;
+  if (v.metersToStop == null || !stop) return `<div class="live">📡 <b>live</b> on the map</div>`;
+  const where = v.metersToStop < 80 ? "at the stop" : `${fmtMeters(v.metersToStop)} from ${esc(stopLabel(stop))}`;
+  return `<div class="live">📡 <b>live</b> ${where}</div>`;
+}
+
+function rideHtml(step, vehicle) {
   const { dep, arr } = step;
   return `<li class="step">
     <span class="badge t${dep.routeType ?? 3}">${esc(dep.route)}</span>
     <div class="ride">
       <div class="line1"><span class="time">${fmtTime(dep.scheduled)}</span> ${fmtDelay(dep)} → ${esc(dep.headsign)}</div>
       <div class="line2">${esc(stopLabel(dep))} → ${esc(arr.stopName)} <span class="time">${fmtTime(arr.time)}</span></div>
+      ${liveHtml(vehicle)}
     </div>
   </li>`;
 }
@@ -336,7 +373,7 @@ function walkHtml(step, isFirst) {
   return `<li class="step walk">${what} · ${spare} min to spare</li>`;
 }
 
-function cardHtml(it, index, now) {
+function cardHtml(it, index, now, vehicleByTrip) {
   const walkKnown = it.walkMinutes != null;
   const firstRide = it.steps.find((s) => s.type === "ride");
   const slack = walkKnown ? it.leaveAt - now : firstRide.dep.time - now;
@@ -350,7 +387,7 @@ function cardHtml(it, index, now) {
   const steps = it.steps
     .map((s, i) => {
       if (s.type === "walk") return walkHtml(s, i === 0);
-      if (s.type === "ride") return rideHtml(s);
+      if (s.type === "ride") return rideHtml(s, vehicleByTrip.get(s.dep.tripId));
       return `<li class="step missing">No connection yet for ${esc(s.leg.from)} → ${esc(s.leg.to)} in the loaded data.</li>`;
     })
     .join("");
@@ -362,6 +399,7 @@ function cardHtml(it, index, now) {
 }
 
 let lastPlan = null;
+let lastVehicles = { mine: [], others: [] };
 
 function renderCards(start) {
   const now = Date.now();
@@ -386,7 +424,9 @@ function renderCards(start) {
     graceMs: 60_000,
   });
   lastPlan = plan;
-  let html = plan.itineraries.map((it, i) => cardHtml(it, i, now)).join("");
+  lastVehicles = classifyVehicles(state.vehicles?.list ?? [], tripsOfInterest(plan.itineraries, stops()));
+  const vehicleByTrip = new Map(lastVehicles.mine.map((v) => [v.tripId, v]));
+  let html = plan.itineraries.map((it, i) => cardHtml(it, i, now, vehicleByTrip)).join("");
   if (!plan.itineraries.length) html = `<div class="empty">No departures found in the next 90 minutes.</div>`;
   if (plan.cancelled.length) {
     html += `<div class="empty small">Cancelled: ${plan.cancelled
@@ -410,11 +450,21 @@ function renderMap(start) {
     (usablePosition() && nearestStop(usablePosition(), j.legs[start.index].from, all)?.stop) ||
     null;
   const pos = usablePosition();
-  const key = `${j.id}|${target?.id}|${pos?.lat}|${pos?.lon}|${pos?.accuracy}|${journeyStops.length}`;
-  if (key === lastMapKey) return;
-  lastMapKey = key;
-  updateMap({ position: pos, stops: journeyStops, target });
+  // Include your first ride's vehicle in the initial view if it is reasonably close.
+  const mine0 = lastVehicles.mine.find((v) => v.trip.rank === 0 && (v.metersToStop ?? Infinity) < 4000) ?? null;
+  const key = `${j.id}|${target?.id}|${pos?.lat}|${pos?.lon}|${pos?.accuracy}|${journeyStops.length}|${mine0 ? "f" : ""}`;
+  if (key !== lastMapKey) {
+    lastMapKey = key;
+    updateMap({ position: pos, stops: journeyStops, target, focus: mine0 });
+  }
+  const vKey = `${state.vehicles?.fetchedAt}|${lastVehicles.mine.map((v) => v.tripId).join(",")}`;
+  if (vKey !== lastVehiclesKey) {
+    lastVehiclesKey = vKey;
+    updateVehicles(lastVehicles);
+  }
 }
+
+let lastVehiclesKey = "";
 
 function renderFooter() {
   const b = state.boards;
@@ -522,6 +572,7 @@ $("toggle-map").addEventListener("click", () => {
   $("toggle-map").textContent = state.mapOpen ? "Hide map" : "Show map";
   if (state.mapOpen) showMap($("map"));
   lastMapKey = "";
+  lastVehiclesKey = "";
   render();
 });
 

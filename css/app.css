@@ -125,3 +125,26 @@ textarea { font-family: ui-monospace, Menlo, monospace; font-size: 13px; width: 
 .actions button.primary { background: var(--text); color: var(--bg); font-weight: 600; }
 code { font-size: 12px; }
 a { color: var(--text); }
+
+/* Live vehicles on the map */
+.veh {
+  position: relative; display: inline-flex; align-items: center; justify-content: center;
+  min-width: 26px; height: 18px; padding: 0 4px; border-radius: 5px; font-size: 11px;
+  color: #fff; background: var(--bus); opacity: .55; border: 1px solid rgb(255 255 255 / .4);
+  white-space: nowrap; transform: translate(0, 0);
+}
+.veh.t0 { background: var(--tram); }
+.veh.t1 { background: var(--metro); }
+.veh.t2 { background: var(--train); }
+.veh.mine {
+  min-width: 34px; height: 24px; font-size: 13px; opacity: 1; border: 2px solid #fff;
+  box-shadow: 0 0 0 3px rgb(242 177 52 / .85), 0 2px 6px rgb(0 0 0 / .5);
+}
+.veh-arrow {
+  position: absolute; inset: -11px 0 auto; margin: auto; width: 0; height: 0;
+  border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 7px solid #fff;
+  transform-origin: 50% 21px;
+}
+.veh.mine .veh-arrow { transform-origin: 50% 24px; }
+.live { color: var(--muted); font-size: 12px; }
+.live b { color: #f2b134; font-weight: 600; }
