@@ -10,14 +10,20 @@ export class ApiError extends Error {
   }
 }
 
-export function boardUrl(names, mode, { minutesAfter = 90, limit = 1000 } = {}) {
+// The API returns at most this many entries per request, whatever `limit` says
+// (checked 2026-12-11), so longer boards are read page by page with `offset`.
+export const PAGE_SIZE = 100;
+const MAX_PAGES = 10;
+
+export function boardUrl(names, mode, { minutesAfter = 90, limit = PAGE_SIZE, offset = 0 } = {}) {
   const params = new URLSearchParams();
   for (const n of names) params.append("names[]", n);
   params.set("mode", mode);
   params.set("minutesBefore", "0");
   params.set("minutesAfter", String(minutesAfter));
   params.set("limit", String(limit));
-  params.set("total", String(limit));
+  params.set("total", String(PAGE_SIZE * MAX_PAGES));
+  params.set("offset", String(offset));
   params.set("order", "real");
   return `${BASE}?${params}`;
 }
@@ -42,20 +48,32 @@ export async function fetchBoard(names, mode, { apiKey, signal, ...opts }) {
   return res.json();
 }
 
+/** One stop name's whole board: pages of PAGE_SIZE until a short page. */
+async function fetchAllPages(name, mode, opts) {
+  const pages = [];
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const r = await fetchBoard([name], mode, { ...opts, limit: PAGE_SIZE, offset: page * PAGE_SIZE });
+    pages.push(r);
+    if ((r.departures?.length ?? 0) < PAGE_SIZE) return { pages, truncated: false };
+  }
+  return { pages, truncated: true };
+}
+
 /**
- * Load boards for several stop names, one request per name, merged into one response.
- * Busy stops (Výtoň has four platforms) would otherwise crowd quieter ones out of a
- * shared result. `truncated` lists names whose response hit the item limit.
+ * Load boards for several stop names, one stop at a time (busy stops would crowd
+ * quieter ones out of a shared result), each read to the end page by page, and
+ * merge them into one response. `truncated` lists names that hit MAX_PAGES.
  */
 export async function fetchBoards(names, mode, opts) {
-  const limit = opts.limit ?? 1000;
-  const raws = await Promise.all(names.map((n) => fetchBoard([n], mode, { ...opts, limit })));
+  const results = await Promise.all(names.map((n) => fetchAllPages(n, mode, opts)));
+  const all = results.flatMap((r) => r.pages);
   return {
-    stops: raws.flatMap((r) => r.stops ?? []),
-    departures: raws.flatMap((r) => r.departures ?? []),
-    infotexts: raws.flatMap((r) => r.infotexts ?? []),
-    truncated: names.filter((_, i) => (raws[i].departures?.length ?? 0) >= limit),
-    counts: Object.fromEntries(names.map((n, i) => [n, raws[i].departures?.length ?? 0])),
+    stops: all.flatMap((r) => r.stops ?? []),
+    departures: all.flatMap((r) => r.departures ?? []),
+    infotexts: results.flatMap((r) => r.pages[0]?.infotexts ?? []),
+    truncated: names.filter((_, i) => results[i].truncated),
+    counts: Object.fromEntries(names.map((n, i) => [n, results[i].pages.reduce((sum, r) => sum + (r.departures?.length ?? 0), 0)])),
+    requests: all.length,
   };
 }
 

@@ -145,6 +145,23 @@ button.pill:active { background: var(--surface-2); }
 .seg.walk .body .icon { font-size: 16px; color: var(--text-3); }
 .spare { font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; background: var(--ok-bg); color: var(--ok); }
 .spare.tight { background: var(--warn-bg); color: var(--warn); }
+.spare.short { background: var(--bad-bg); color: var(--bad); }
+.trip.missed [data-countdown-label] { color: var(--bad); }
+.trip.missed .hint { color: var(--bad); }
+
+/* choosing another ride after a transfer */
+.change-btn { border: 0; background: none; color: var(--accent); font-size: 13px; font-weight: 600; padding: 3px 2px; margin-left: auto; }
+.seg.alts-row .rail::before { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 4px; margin-left: -2px; background: var(--line); }
+.alts { display: grid; gap: 6px; padding: 2px 0 10px; }
+.alt {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; border: 1px solid var(--border);
+  background: var(--surface); border-radius: 12px; padding: 6px 10px 6px 6px; font-size: 14px;
+}
+.alt[aria-selected="true"] { border-color: var(--text); }
+.alt .badge { min-width: 30px; height: 22px; font-size: 12px; }
+.alt-time { font-weight: 700; font-variant-numeric: tabular-nums; }
+.alt-note { margin-left: auto; font-size: 12px; color: var(--text-3); white-space: nowrap; }
+.alt-note.bad { color: var(--bad); font-weight: 600; }
 
 .seg.stop .time-col { padding: 7px 0; font-weight: 700; font-size: 16px; line-height: 1.2; }
 .seg.stop .time-col .delay { display: inline-block; margin-top: 3px; }
@@ -197,6 +214,9 @@ button.pill:active { background: var(--surface-2); }
 }
 .later button .badge { min-width: 30px; height: 22px; font-size: 12px; border-radius: 999px; }
 .later button[aria-current="true"] { border-color: var(--text); font-weight: 600; }
+.later button.missed { border-style: dashed; color: var(--text-3); }
+.later button.missed .badge { opacity: .55; }
+.later button.missed[aria-current="true"] { color: var(--bad); border-color: var(--bad); }
 
 .empty { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 28px 20px; text-align: center; color: var(--text-2); }
 .empty .icon { font-size: 28px; color: var(--text-3); display: block; margin: 0 auto 8px; }

@@ -127,7 +127,8 @@ export function normalizeVehicleDetail(raw, now, maxStops = 5) {
         name: p.stop_name ?? "",
         seq: p.stop_sequence ?? 0,
         dist: p.shape_dist_traveled ?? null,
-        time: pragueTimeToMs(p.realtime_arrival_time ?? p.arrival_time, now),
+        // Trains often give only a realtime departure; prefer any realtime value.
+        time: pragueTimeToMs(p.realtime_arrival_time ?? p.realtime_departure_time ?? p.arrival_time, now),
         scheduled: pragueTimeToMs(p.arrival_time, now),
         lat,
         lon,
@@ -135,7 +136,10 @@ export function normalizeVehicleDetail(raw, now, maxStops = 5) {
     })
     .sort((a, b) => a.seq - b.seq);
   const lastSeq = Number.isFinite(raw.last_stop_sequence) ? raw.last_stop_sequence : null;
-  const upcoming = lastSeq == null ? stops : stops.filter((s) => s.seq > lastSeq);
+  // A stop with two platforms can appear twice in a row: keep the first.
+  const upcoming = (lastSeq == null ? stops : stops.filter((s) => s.seq > lastSeq)).filter(
+    (s, i, list) => i === 0 || s.name !== list[i - 1].name,
+  );
 
   const travelled = Number.isFinite(raw.shape_dist_traveled) ? raw.shape_dist_traveled : null;
   const shape = { done: [], todo: [] };
@@ -184,6 +188,9 @@ const AT_STOP_M = 150;
  * stop means it is still coming. Returns "at-stop", "approaching", "departed" or "unknown".
  */
 export function vehicleProgress(vehicle, stop) {
+  // "before_track*": the vehicle is still on its previous run; its position and
+  // heading say nothing about this trip yet (seen in live data 2026-12-11).
+  if (String(vehicle.state ?? "").startsWith("before_track")) return "not-started";
   if (!stop || !Number.isFinite(stop.lat)) return "unknown";
   if (distanceMeters(vehicle, stop) <= AT_STOP_M) return "at-stop";
   if (vehicle.bearing == null) return "unknown";
@@ -195,11 +202,14 @@ export function vehicleProgress(vehicle, stop) {
 /**
  * Trip ids whose vehicle has already left the stop the departure board lists them at,
  * even though the board still shows the departure (late data, rounding, grace period).
+ * Only departures due within `windowMs` are judged: further ahead, a vehicle heading
+ * away is usually still finishing an earlier run (live data showed 6 of 23 such cases).
  */
-export function departedTrips(vehicles, departures, stops) {
+export function departedTrips(vehicles, departures, stops, now, windowMs = 3 * 60_000) {
   const byTrip = new Map(vehicles.filter((v) => v.tripId).map((v) => [v.tripId, v]));
   const gone = new Set();
   for (const d of departures.entries) {
+    if (d.time - now > windowMs) continue;
     const v = byTrip.get(d.tripId);
     if (v && vehicleProgress(v, stops.get(d.stopId)) === "departed") gone.add(d.tripId);
   }
