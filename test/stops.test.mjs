@@ -11,24 +11,25 @@ const names = (list) => list.map((s) => s.name);
 test("the stop list has the stops of the default journeys", () => {
   assert.ok(STOPS.length > 5000);
   assert.deepEqual(unknownStops(DEFAULT_JOURNEYS, STOPS), []);
-  assert.equal(exactStop(STOPS, "Praha-Vršovice").train, true);
-  assert.equal(exactStop(STOPS, "Nádraží Vršovice").train, false);
+  assert.equal(exactStop(STOPS, "Praha-Smíchov").train, true);
+  assert.equal(exactStop(STOPS, "Smíchovské nádraží").train, false);
 });
 
 test("search ignores diacritics and case, best match first", () => {
-  assert.equal(fold("Nádraží Vršovice"), "nadrazi vrsovice");
-  assert.equal(searchStops(STOPS, "vyton")[0].name, "Výtoň");
-  assert.equal(searchStops(STOPS, "uhrin")[0].name.startsWith("Praha-Uhříněves") || searchStops(STOPS, "uhrin")[0].name.startsWith("Uhříněves"), true);
+  assert.equal(fold("Smíchovské nádraží"), "smichovske nadrazi");
+  assert.equal(searchStops(STOPS, "andel")[0].name, "Anděl");
+  assert.equal(searchStops(STOPS, "radot")[0].name.includes("Radotín"), true);
   // Every word must match, in any order.
-  assert.ok(names(searchStops(STOPS, "vrsovice nadr")).includes("Nádraží Vršovice"));
+  assert.ok(names(searchStops(STOPS, "nadr smichov")).includes("Smíchovské nádraží"));
   assert.deepEqual(searchStops(STOPS, ""), []);
   assert.ok(searchStops(STOPS, "a", { limit: 5 }).length === 5);
 });
 
 test("search prefers stops near you on ties", () => {
-  const vrsovice = { lat: 50.0661, lon: 14.448 };
-  const hits = searchStops(STOPS, "nadrazi", { near: vrsovice, limit: 3 });
-  assert.equal(hits[0].name, "Nádraží Vršovice");
+  assert.notEqual(searchStops(STOPS, "nadrazi")[0].name, "Nádraží Braník");
+  const branik = { lat: 50.0288, lon: 14.4058 };
+  const hits = searchStops(STOPS, "nadrazi", { near: branik, limit: 3 });
+  assert.equal(hits[0].name, "Nádraží Braník");
 });
 
 test("ids, lines and the way back", () => {
@@ -40,8 +41,8 @@ test("ids, lines and the way back", () => {
 
   const back = reverseJourney(DEFAULT_JOURNEYS[0], new Set(["to-work", "home"]));
   assert.deepEqual(back.legs, [
-    { from: "Výtoň", to: "Nádraží Vršovice" },
-    { from: "Praha-Vršovice", to: "Praha-Uhříněves" },
+    { from: "Anděl", to: "Smíchovské nádraží" },
+    { from: "Praha-Smíchov", to: "Praha-Radotín" },
   ]);
   assert.deepEqual(validateJourneys([...DEFAULT_JOURNEYS, back]), []);
 });

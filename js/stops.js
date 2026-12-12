@@ -3,7 +3,7 @@
 
 import { distanceMeters } from "./geo.js";
 
-/** Lowercase, without diacritics: "Nádraží Vršovice" -> "nadrazi vrsovice". */
+/** Lowercase, without diacritics: "Smíchovské nádraží" -> "smichovske nadrazi". */
 export const fold = (s) =>
   String(s ?? "")
     .normalize("NFD")

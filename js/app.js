@@ -44,13 +44,13 @@ const FORCE_DEMO = new URLSearchParams(location.search).has("demo");
 // A start leg is picked automatically only if its stop is this close (metres).
 const AUTO_LEG_MAX_M = 2500;
 // Journeys whose nearest stops are within this many metres of each other tie:
-// keep the last one used (for example at Vršovice, where both journeys change).
+// keep the last one used (for example at a transfer stop that both journeys use).
 const JOURNEY_TIE_M = 300;
 // After this long in the background, the app re-picks journey and leg on return.
 const NEW_SESSION_MS = 5 * 60_000;
 const STALE_MS = 2 * 60_000;
 const MAX_CONNECTIONS = 6;
-// Trains start their run far out (Benešov, Milovice: 30+ km), so look wide for vehicles.
+// Trains start their run far out (often 30+ km away), so look wide for vehicles.
 const VEHICLE_SEARCH_METERS = 45_000;
 const VEHICLE_NEARBY_METERS = 6_000;
 // Connections you would normally just miss, offered under "Earlier" in case they run late.
@@ -294,7 +294,7 @@ async function refreshVehicles() {
     else {
       geo = await fetchVehicles(routes, boundingBox(points, VEHICLE_SEARCH_METERS), { apiKey: state.settings.apiKey });
     }
-    // Your own rides are kept wherever they are (an S9 can be 30 km out when it
+    // Your own rides are kept wherever they are (a train can be 30 km out when it
     // matters); other vehicles only near the stops, so the map stays readable.
     const yours = new Set(plan.optionsPerLeg.flat().map((o) => o.dep.tripId));
     const near = (v) => points.some((p) => distanceMeters(v, p) <= VEHICLE_NEARBY_METERS);

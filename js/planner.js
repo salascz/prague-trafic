@@ -2,7 +2,7 @@
 // so everything here is unit-tested in test/planner.test.mjs.
 //
 // A journey is a list of ride legs, each given by stop *names*:
-//   { id, name, legs: [{ from: "Praha-Uhříněves", to: "Praha-Vršovice", routes?: ["S9"], transferMinutes?: 3 }] }
+//   { id, name, legs: [{ from: "Praha-Radotín", to: "Praha-Smíchov", routes?: ["S7"], transferMinutes?: 3 }] }
 //
 // Direction is never configured. For each leg the app loads departures at `from`
 // and arrivals at `to`; a trip that appears in both, arriving after it departs,

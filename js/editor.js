@@ -159,7 +159,7 @@ export function createEditor(root, { near = () => null, distance = null } = {}) 
     setTimeout(() => {
       if (root.contains(document.activeElement) && document.activeElement.closest(".suggest")) return;
       if (openField === input) hideSuggestions();
-      // Fix case and diacritics when the text is a known stop ("vyton" -> "Výtoň").
+      // Fix case and diacritics when the text is a known stop ("andel" -> "Anděl").
       const match = stops?.length ? exactStop(stops, input.value) : null;
       if (match && match.name !== input.value) {
         input.value = match.name;
