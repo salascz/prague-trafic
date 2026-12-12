@@ -31,6 +31,10 @@ Without a key, the app shows made-up demo data, and so does any address with `?d
 - Works: your position while the app is open, live walking times, choosing the journey and leg by where you are, and the map.
 - Doesn't work: anything in the background, such as a notification when you arrive at Vršovice, a home-screen widget, or a lock-screen countdown. Those need a native iOS app, which is a possible next step. The planner logic in `js/planner.js` would carry over.
 
+## Language
+
+Czech or English: Settings → *Language*. *Automatic* follows the device: English on an English device, Czech on a Czech one, and Czech otherwise. Stop names and line destinations stay as PID writes them; PID's service notices are shown in English when PID provides a translation. Interface text lives in `js/i18n.js`.
+
 ## Configure journeys
 
 Settings → *Journeys*. Each journey is a list of legs, one per ride: the stop where you get on, the stop where you get off, and optionally the lines to use. Stop names are picked from a search (diacritics optional; nearby stops first) over the PID stop list in `data/stops.json`. *Add way back* creates the reverse journey. With more journeys than fit, the tabs scroll sideways.
@@ -59,7 +63,12 @@ python3 tools/make-icons.py     # redraw the icons
 python3 tools/make-stops.py stops.txt   # rebuild data/stops.json from PID_GTFS.zip
 ```
 
-The API returns at most 100 entries per request, so boards are read page by page (`offset`); a refresh takes about 10 requests.
+The API returns at most 100 entries per request, so boards are read page by page (`offset`).
+
+Requests are kept low, because each key has a rate limit (not published) and Golemio's terms forbid loading an account needlessly:
+- Only the journey on screen is loaded, every 30 s, while the app is visible: about 6 requests for "To work", at most 3 at a time. Switching tabs reuses data younger than 30 s.
+- Returning to the app, saving Settings or tapping *Live* refreshes only if the data is old (the button: older than 10 s).
+- After a 429 answer every request is held for 1 minute (2, 4 … up to 10 on repeats, or longer if the server says so), with a countdown on screen. It resumes on its own, so there's no need to reload.
 
 The live tools read the key from `GOLEMIO_API_KEY` or `~/.config/prague-trafic/golemio.key`. Never commit a key.
 

@@ -180,7 +180,7 @@ test("boardNames and validateJourneys", () => {
   assert.deepEqual(validateJourneys([JOURNEY]), []);
   assert.ok(validateJourneys([]).length);
   assert.ok(validateJourneys([JOURNEY, JOURNEY]).some((p) => p.includes("duplicate")));
-  assert.ok(validateJourneys([{ id: "x", name: "X", legs: [{ from: "A" }] }]).some((p) => p.includes('"to"')));
+  assert.ok(validateJourneys([{ id: "x", name: "X", legs: [{ from: "A" }] }]).some((p) => p.includes("get off")));
 });
 
 test("an earlier first ride that reaches the same final ride is dropped", () => {

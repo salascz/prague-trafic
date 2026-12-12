@@ -3,10 +3,68 @@
 
 const BASE = "https://api.golemio.cz/v2/pid/departureboards";
 
+// `code` names the message (see i18n.js, "err.<code>"); the app translates it.
 export class ApiError extends Error {
-  constructor(message, status) {
-    super(message);
+  constructor(code, status, params = {}) {
+    super(code);
+    this.code = code;
     this.status = status;
+    this.params = params;
+  }
+}
+
+// ---------- request pacing ----------
+// The API doesn't publish its rate limit or send rate-limit headers, so the app
+// stays gentle: at most MAX_PARALLEL requests at once, and after a 429 every
+// request is refused locally (without touching the network) until the wait is over.
+const MAX_PARALLEL = 3;
+let active = 0;
+const queue = [];
+let blockedUntil = 0;
+let strikes = 0;
+let sent = 0;
+
+/** When the API asked us to slow down: epoch ms until which requests are held (0 = free). */
+export const rateLimitedUntil = () => (blockedUntil > Date.now() ? blockedUntil : 0);
+/** Requests sent to the network so far (for the record tool and tests). */
+export const requestCount = () => sent;
+/** Test helper. */
+export function resetPacing() {
+  blockedUntil = 0;
+  strikes = 0;
+  sent = 0;
+}
+
+function tooMany(retryAfterSec) {
+  const now = Date.now();
+  // Requests already under way when the first 429 came back count as the same warning.
+  if (blockedUntil > now) {
+    blockedUntil = Math.max(blockedUntil, now + (retryAfterSec || 0) * 1000);
+    return;
+  }
+  // 1, 2, 4 … minutes for repeated warnings, at most 10; longer if the server says so.
+  const backoff = Math.min(60 * 2 ** strikes, 600);
+  strikes++;
+  blockedUntil = now + Math.max(backoff, retryAfterSec || 0) * 1000;
+}
+
+async function paced(url, init) {
+  if (rateLimitedUntil()) throw new ApiError("rateLimited", 429);
+  if (active >= MAX_PARALLEL) await new Promise((resolve) => queue.push(resolve));
+  active++;
+  try {
+    if (rateLimitedUntil()) throw new ApiError("rateLimited", 429);
+    sent++;
+    const res = await fetch(url, init);
+    if (res.status === 429) {
+      tooMany(Number(res.headers?.get?.("Retry-After")));
+      throw new ApiError("rateLimited", 429);
+    }
+    if (res.ok) strikes = 0;
+    return res;
+  } finally {
+    active--;
+    queue.shift()?.();
   }
 }
 
@@ -30,21 +88,20 @@ export function boardUrl(names, mode, { minutesAfter = 90, limit = PAGE_SIZE, of
 
 /** Load the departure ("departures") or arrival ("arrivals") board for stops by name. */
 export async function fetchBoard(names, mode, { apiKey, signal, ...opts }) {
-  if (!apiKey) throw new ApiError("No API key set. Add it in Settings.", 401);
+  if (!apiKey) throw new ApiError("noKey", 401);
   let res;
   try {
-    res = await fetch(boardUrl(names, mode, opts), {
+    res = await paced(boardUrl(names, mode, opts), {
       headers: { "X-Access-Token": apiKey, Accept: "application/json" },
       signal,
     });
   } catch (e) {
-    if (e.name === "AbortError") throw e;
-    throw new ApiError("Network error: no connection to the PID data service.", 0);
+    if (e.name === "AbortError" || e instanceof ApiError) throw e;
+    throw new ApiError("network", 0);
   }
-  if (res.status === 401 || res.status === 403) throw new ApiError("The API key was rejected. Check it in Settings.", res.status);
-  if (res.status === 404) throw new ApiError(`No PID stop found for: ${names.join(", ")}. Check the stop names in Settings.`, 404);
-  if (res.status === 429) throw new ApiError("Too many requests. Waiting before the next refresh.", 429);
-  if (!res.ok) throw new ApiError(`PID data service error (HTTP ${res.status}).`, res.status);
+  if (res.status === 401 || res.status === 403) throw new ApiError("keyRejected", res.status);
+  if (res.status === 404) throw new ApiError("noStop", 404, { names: names.join(", ") });
+  if (!res.ok) throw new ApiError("service", res.status, { status: res.status });
   return res.json();
 }
 
@@ -81,37 +138,37 @@ const VEHICLES = "https://api.golemio.cz/v2/public/vehiclepositions";
 
 /** Live positions of vehicles on the given lines inside a bounding box (GeoJSON). */
 export async function fetchVehicles(routes, boundingBox, { apiKey, signal }) {
-  if (!apiKey) throw new ApiError("No API key set. Add it in Settings.", 401);
+  if (!apiKey) throw new ApiError("noKey", 401);
   const params = new URLSearchParams();
   for (const r of routes) params.append("routeShortName", r);
   if (boundingBox) params.set("boundingBox", boundingBox);
   let res;
   try {
-    res = await fetch(`${VEHICLES}?${params}`, { headers: { "X-Access-Token": apiKey, Accept: "application/json" }, signal });
+    res = await paced(`${VEHICLES}?${params}`, { headers: { "X-Access-Token": apiKey, Accept: "application/json" }, signal });
   } catch (e) {
-    if (e.name === "AbortError") throw e;
-    throw new ApiError("Network error while loading vehicle positions.", 0);
+    if (e.name === "AbortError" || e instanceof ApiError) throw e;
+    throw new ApiError("vehNetwork", 0);
   }
-  if (!res.ok) throw new ApiError(`Vehicle positions unavailable (HTTP ${res.status}).`, res.status);
+  if (!res.ok) throw new ApiError("vehUnavailable", res.status, { status: res.status });
   return res.json();
 }
 
 /** Details of one vehicle: descriptor, stop times with live predictions, route shape. */
 export async function fetchVehicleDetail(vehicleId, { apiKey, signal }) {
-  if (!apiKey) throw new ApiError("No API key set. Add it in Settings.", 401);
+  if (!apiKey) throw new ApiError("noKey", 401);
   const params = new URLSearchParams();
   for (const s of ["info", "stop_times", "shapes", "vehicle_descriptor"]) params.append("scopes", s);
   let res;
   try {
-    res = await fetch(`${VEHICLES}/${encodeURIComponent(vehicleId)}?${params}`, {
+    res = await paced(`${VEHICLES}/${encodeURIComponent(vehicleId)}?${params}`, {
       headers: { "X-Access-Token": apiKey, Accept: "application/json" },
       signal,
     });
   } catch (e) {
-    if (e.name === "AbortError") throw e;
-    throw new ApiError("Network error while loading vehicle details.", 0);
+    if (e.name === "AbortError" || e instanceof ApiError) throw e;
+    throw new ApiError("detailNetwork", 0);
   }
-  if (res.status === 404) throw new ApiError("This vehicle is no longer tracked.", 404);
-  if (!res.ok) throw new ApiError(`Vehicle details unavailable (HTTP ${res.status}).`, res.status);
+  if (res.status === 404) throw new ApiError("vehGone", 404);
+  if (!res.ok) throw new ApiError("detailUnavailable", res.status, { status: res.status });
   return res.json();
 }

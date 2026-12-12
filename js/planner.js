@@ -267,25 +267,43 @@ export function boardNames(journey, startLeg = 0) {
 }
 
 /** Validate a journeys config; returns a list of human-readable problems. */
-export function validateJourneys(journeys) {
+// English messages for validateJourneys when no translator is given (tests, tools).
+const VALIDATION_EN = {
+  "val.none": "Add at least one journey.",
+  "val.journey": "Journey {n}",
+  "val.leg": "{where}, leg {n}",
+  "val.notObject": "{where}: not an object.",
+  "val.noId": '{where}: missing "id".',
+  "val.dupId": '{where}: duplicate id "{id}".',
+  "val.noName": "{where}: missing name.",
+  "val.noLegs": "{where}: needs at least one leg.",
+  "val.noFrom": "{where}: missing the stop to get on.",
+  "val.noTo": "{where}: missing the stop to get off.",
+  "val.routes": '{where}: "routes" must be a list.',
+  "val.transfer": '{where}: "transferMinutes" must be a number.',
+};
+const englishValidation = (key, params = {}) => VALIDATION_EN[key].replace(/\{(\w+)\}/g, (_, k) => params[k] ?? "");
+
+/** Problems with a journey list, as messages; `tr(key, params)` translates them. */
+export function validateJourneys(journeys, tr = englishValidation) {
   const problems = [];
-  if (!Array.isArray(journeys) || journeys.length === 0) return ["Add at least one journey."];
+  if (!Array.isArray(journeys) || journeys.length === 0) return [tr("val.none")];
   const ids = new Set();
   journeys.forEach((j, ji) => {
-    const where = `Journey ${ji + 1}${j?.name ? ` (${j.name})` : ""}`;
-    if (!j || typeof j !== "object") return problems.push(`${where}: not an object.`);
-    if (!j.id) problems.push(`${where}: missing "id".`);
-    else if (ids.has(j.id)) problems.push(`${where}: duplicate id "${j.id}".`);
+    const where = `${tr("val.journey", { n: ji + 1 })}${j?.name ? ` (${j.name})` : ""}`;
+    if (!j || typeof j !== "object") return problems.push(tr("val.notObject", { where }));
+    if (!j.id) problems.push(tr("val.noId", { where }));
+    else if (ids.has(j.id)) problems.push(tr("val.dupId", { where, id: j.id }));
     ids.add(j.id);
-    if (!j.name) problems.push(`${where}: missing "name".`);
-    if (!Array.isArray(j.legs) || j.legs.length === 0) return problems.push(`${where}: needs at least one leg.`);
+    if (!j.name) problems.push(tr("val.noName", { where }));
+    if (!Array.isArray(j.legs) || j.legs.length === 0) return problems.push(tr("val.noLegs", { where }));
     j.legs.forEach((leg, li) => {
-      const lw = `${where}, leg ${li + 1}`;
-      if (!leg?.from || asList(leg.from).some((n) => !nfc(n))) problems.push(`${lw}: missing "from".`);
-      if (!leg?.to || asList(leg.to).some((n) => !nfc(n))) problems.push(`${lw}: missing "to".`);
-      if (leg?.routes != null && !Array.isArray(leg.routes)) problems.push(`${lw}: "routes" must be a list.`);
+      const lw = tr("val.leg", { where, n: li + 1 });
+      if (!leg?.from || asList(leg.from).some((n) => !nfc(n))) problems.push(tr("val.noFrom", { where: lw }));
+      if (!leg?.to || asList(leg.to).some((n) => !nfc(n))) problems.push(tr("val.noTo", { where: lw }));
+      if (leg?.routes != null && !Array.isArray(leg.routes)) problems.push(tr("val.routes", { where: lw }));
       if (leg?.transferMinutes != null && !Number.isFinite(leg.transferMinutes))
-        problems.push(`${lw}: "transferMinutes" must be a number.`);
+        problems.push(tr("val.transfer", { where: lw }));
     });
   });
   return problems;
