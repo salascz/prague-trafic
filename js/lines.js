@@ -1,3 +1,5 @@
+import { t } from "./i18n.js";
+
 // Line colours by GTFS route type (and metro line), used by cards, map and vehicle panel.
 
 const METRO = { A: "#00A562", B: "#F8B322", C: "#E3001B" };
@@ -21,6 +23,10 @@ export function lineColor(type, route) {
   return { bg, fg: "#fff" };
 }
 
-export function typeLabel(type) {
-  return { 0: "Tram", 1: "Metro", 2: "Train", 3: "Bus", 4: "Ferry", 7: "Funicular", 11: "Trolleybus" }[typeNumber(type)] ?? "Vehicle";
-}
+const KNOWN_TYPES = new Set([0, 1, 2, 3, 4, 7, 11]);
+const typeKey = (type) => (KNOWN_TYPES.has(typeNumber(type)) ? typeNumber(type) : "x");
+
+/** "Tram", "Vlak" … in the current language. */
+export const typeLabel = (type) => t(`type.${typeKey(type)}`);
+/** The form used after "for the" / "na": "tram", "lanovku" … */
+export const typeObject = (type) => t(`typeAcc.${typeKey(type)}`);

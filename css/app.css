@@ -317,12 +317,12 @@ dialog form { padding: 8px 16px 16px; }
 .row { display: flex; gap: 12px; margin-top: 12px; }
 .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 15px; }
 .switch-row input { width: 22px; height: 22px; accent-color: var(--ok); flex: none; }
-input, textarea {
+input, textarea, select {
   font: inherit; font-size: 16px; color: var(--text); background: var(--surface-2); border: 1px solid var(--border);
   border-radius: 10px; padding: 9px 10px; width: 100%;
 }
 textarea { font: 13px/1.45 ui-monospace, Menlo, monospace; }
-input:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+input:focus, textarea:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .text-btn { border: 0; background: none; color: var(--accent); padding: 8px 0 0; font-size: 14px; }
 .form-error { color: var(--bad); font-size: 14px; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; }

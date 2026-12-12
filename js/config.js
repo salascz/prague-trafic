@@ -28,6 +28,7 @@ export const DEFAULT_JOURNEYS = [
 ];
 
 export const DEFAULT_SETTINGS = {
+  language: "auto", // "auto" (device language, else Czech), "cs" or "en"
   apiKey: "",
   useLocation: true,
   walking: { ...DEFAULT_WALKING },

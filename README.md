@@ -31,6 +31,10 @@ Without a key, the app shows made-up demo data, and so does any address with `?d
 - Works: your position while the app is open, live walking times, choosing the journey and leg by where you are, and the map.
 - Doesn't work: anything in the background, such as a notification when you arrive at Vršovice, a home-screen widget, or a lock-screen countdown. Those need a native iOS app, which is a possible next step. The planner logic in `js/planner.js` would carry over.
 
+## Language
+
+Czech or English: Settings → *Language*. *Automatic* follows the device: English on an English device, Czech on a Czech one, and Czech otherwise. Stop names and line destinations stay as PID writes them; PID's service notices are shown in English when PID provides a translation. Interface text lives in `js/i18n.js`.
+
 ## Configure journeys
 
 Settings → *Journeys*. Each journey is a list of legs, one per ride: the stop where you get on, the stop where you get off, and optionally the lines to use. Stop names are picked from a search (diacritics optional; nearby stops first) over the PID stop list in `data/stops.json`. *Add way back* creates the reverse journey. With more journeys than fit, the tabs scroll sideways.

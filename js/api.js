@@ -3,10 +3,13 @@
 
 const BASE = "https://api.golemio.cz/v2/pid/departureboards";
 
+// `code` names the message (see i18n.js, "err.<code>"); the app translates it.
 export class ApiError extends Error {
-  constructor(message, status) {
-    super(message);
+  constructor(code, status, params = {}) {
+    super(code);
+    this.code = code;
     this.status = status;
+    this.params = params;
   }
 }
 
@@ -85,7 +88,7 @@ export function boardUrl(names, mode, { minutesAfter = 90, limit = PAGE_SIZE, of
 
 /** Load the departure ("departures") or arrival ("arrivals") board for stops by name. */
 export async function fetchBoard(names, mode, { apiKey, signal, ...opts }) {
-  if (!apiKey) throw new ApiError("No API key set. Add it in Settings.", 401);
+  if (!apiKey) throw new ApiError("noKey", 401);
   let res;
   try {
     res = await paced(boardUrl(names, mode, opts), {
@@ -94,11 +97,11 @@ export async function fetchBoard(names, mode, { apiKey, signal, ...opts }) {
     });
   } catch (e) {
     if (e.name === "AbortError" || e instanceof ApiError) throw e;
-    throw new ApiError("Network error: no connection to the PID data service.", 0);
+    throw new ApiError("network", 0);
   }
-  if (res.status === 401 || res.status === 403) throw new ApiError("The API key was rejected. Check it in Settings.", res.status);
-  if (res.status === 404) throw new ApiError(`No PID stop found for: ${names.join(", ")}. Check the stop names in Settings.`, 404);
-  if (!res.ok) throw new ApiError(`PID data service error (HTTP ${res.status}).`, res.status);
+  if (res.status === 401 || res.status === 403) throw new ApiError("keyRejected", res.status);
+  if (res.status === 404) throw new ApiError("noStop", 404, { names: names.join(", ") });
+  if (!res.ok) throw new ApiError("service", res.status, { status: res.status });
   return res.json();
 }
 
@@ -135,7 +138,7 @@ const VEHICLES = "https://api.golemio.cz/v2/public/vehiclepositions";
 
 /** Live positions of vehicles on the given lines inside a bounding box (GeoJSON). */
 export async function fetchVehicles(routes, boundingBox, { apiKey, signal }) {
-  if (!apiKey) throw new ApiError("No API key set. Add it in Settings.", 401);
+  if (!apiKey) throw new ApiError("noKey", 401);
   const params = new URLSearchParams();
   for (const r of routes) params.append("routeShortName", r);
   if (boundingBox) params.set("boundingBox", boundingBox);
@@ -144,15 +147,15 @@ export async function fetchVehicles(routes, boundingBox, { apiKey, signal }) {
     res = await paced(`${VEHICLES}?${params}`, { headers: { "X-Access-Token": apiKey, Accept: "application/json" }, signal });
   } catch (e) {
     if (e.name === "AbortError" || e instanceof ApiError) throw e;
-    throw new ApiError("Network error while loading vehicle positions.", 0);
+    throw new ApiError("vehNetwork", 0);
   }
-  if (!res.ok) throw new ApiError(`Vehicle positions unavailable (HTTP ${res.status}).`, res.status);
+  if (!res.ok) throw new ApiError("vehUnavailable", res.status, { status: res.status });
   return res.json();
 }
 
 /** Details of one vehicle: descriptor, stop times with live predictions, route shape. */
 export async function fetchVehicleDetail(vehicleId, { apiKey, signal }) {
-  if (!apiKey) throw new ApiError("No API key set. Add it in Settings.", 401);
+  if (!apiKey) throw new ApiError("noKey", 401);
   const params = new URLSearchParams();
   for (const s of ["info", "stop_times", "shapes", "vehicle_descriptor"]) params.append("scopes", s);
   let res;
@@ -163,9 +166,9 @@ export async function fetchVehicleDetail(vehicleId, { apiKey, signal }) {
     });
   } catch (e) {
     if (e.name === "AbortError" || e instanceof ApiError) throw e;
-    throw new ApiError("Network error while loading vehicle details.", 0);
+    throw new ApiError("detailNetwork", 0);
   }
-  if (res.status === 404) throw new ApiError("This vehicle is no longer tracked.", 404);
-  if (!res.ok) throw new ApiError(`Vehicle details unavailable (HTTP ${res.status}).`, res.status);
+  if (res.status === 404) throw new ApiError("vehGone", 404);
+  if (!res.ok) throw new ApiError("detailUnavailable", res.status, { status: res.status });
   return res.json();
 }

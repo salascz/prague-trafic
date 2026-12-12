@@ -3,6 +3,7 @@
 // keyboard stay); buttons that add, move or remove things re-render.
 
 import { icon } from "./icons.js";
+import { t } from "./i18n.js";
 import { loadStops, searchStops, exactStop, makeId, parseRoutes, reverseJourney } from "./stops.js";
 
 const esc = (s) =>
@@ -32,11 +33,12 @@ export function createEditor(root, { near = () => null, distance = null } = {}) 
     const value = leg[side];
     const several = Array.isArray(value) && value.length > 1;
     const text = Array.isArray(value) ? value.join(" / ") : (value ?? "");
-    const label = side === "from" ? "From" : "To";
-    return `<div class="stop-field je-row"><span class="je-label">${label}</span>
-      <input data-field="${side}" value="${esc(text)}" placeholder="${label} stop" aria-label="${label} stop, leg ${k + 1}"
+    const label = t(side === "from" ? "ed.from" : "ed.to");
+    const placeholder = t(side === "from" ? "ed.fromPlaceholder" : "ed.toPlaceholder");
+    return `<div class="stop-field je-row"><span class="je-label">${esc(label)}</span>
+      <input data-field="${side}" value="${esc(text)}" placeholder="${esc(placeholder)}" aria-label="${esc(t("ed.stopAria", { label, n: k + 1 }))}"
         autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="done"
-        ${several ? 'disabled title="Several stops: edit this leg as text"' : ""}>
+        ${several ? `disabled title="${esc(t("ed.several"))}"` : ""}>
       <div class="suggest" role="listbox" hidden></div>
       <p class="field-note" hidden></p>
     </div>`;
@@ -47,10 +49,10 @@ export function createEditor(root, { near = () => null, distance = null } = {}) 
       .map(
         (j, ji) => `<section class="je" data-j="${ji}">
         <div class="je-head">
-          <input class="je-name" data-field="name" value="${esc(j.name)}" placeholder="Name, e.g. To work" aria-label="Journey name">
-          <button type="button" class="icon-btn sm" data-act="up" aria-label="Move up" ${ji === 0 ? "disabled" : ""}>${icon("chevron-up")}</button>
-          <button type="button" class="icon-btn sm" data-act="down" aria-label="Move down" ${ji === draft.length - 1 ? "disabled" : ""}>${icon("chevron-down")}</button>
-          <button type="button" class="icon-btn sm danger" data-act="del-journey" aria-label="Delete journey ${esc(j.name)}" ${draft.length === 1 ? "disabled" : ""}>${icon("trash-2")}</button>
+          <input class="je-name" data-field="name" value="${esc(j.name)}" placeholder="${esc(t("ed.namePlaceholder"))}" aria-label="${esc(t("ed.nameAria"))}">
+          <button type="button" class="icon-btn sm" data-act="up" aria-label="${esc(t("ed.up"))}" ${ji === 0 ? "disabled" : ""}>${icon("chevron-up")}</button>
+          <button type="button" class="icon-btn sm" data-act="down" aria-label="${esc(t("ed.down"))}" ${ji === draft.length - 1 ? "disabled" : ""}>${icon("chevron-down")}</button>
+          <button type="button" class="icon-btn sm danger" data-act="del-journey" aria-label="${esc(t("ed.delete", { name: j.name }))}" ${draft.length === 1 ? "disabled" : ""}>${icon("trash-2")}</button>
         </div>
         <ol class="je-legs">${j.legs
           .map(
@@ -59,21 +61,21 @@ export function createEditor(root, { near = () => null, distance = null } = {}) 
             <div class="je-fields">
               ${stopInput(ji, k, "from", leg)}
               ${stopInput(ji, k, "to", leg)}
-              <label class="je-lines je-row"><span class="je-label">Lines</span>
-                <input data-field="routes" value="${esc((leg.routes ?? []).join(", "))}" placeholder="any line" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Lines, leg ${k + 1}"></label>
+              <label class="je-lines je-row"><span class="je-label">${esc(t("ed.lines"))}</span>
+                <input data-field="routes" value="${esc((leg.routes ?? []).join(", "))}" placeholder="${esc(t("ed.linesPlaceholder"))}" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="${esc(t("ed.linesAria", { n: k + 1 }))}"></label>
             </div>
-            <button type="button" class="icon-btn sm" data-act="del-leg" aria-label="Remove leg ${k + 1}" ${j.legs.length === 1 ? "disabled" : ""}>${icon("x")}</button>
+            <button type="button" class="icon-btn sm" data-act="del-leg" aria-label="${esc(t("ed.removeLeg", { n: k + 1 }))}" ${j.legs.length === 1 ? "disabled" : ""}>${icon("x")}</button>
           </li>`,
           )
           .join("")}</ol>
         <div class="je-actions">
-          <button type="button" class="text-btn" data-act="add-leg">${icon("plus")} Add leg</button>
-          <button type="button" class="text-btn" data-act="reverse">${icon("arrow-left-right")} Add way back</button>
+          <button type="button" class="text-btn" data-act="add-leg">${icon("plus")} ${esc(t("ed.addLeg"))}</button>
+          <button type="button" class="text-btn" data-act="reverse">${icon("arrow-left-right")} ${esc(t("ed.addBack"))}</button>
         </div>
       </section>`,
       )
       .join("")}
-      <button type="button" class="btn add-journey" data-act="add-journey">${icon("plus")} Add journey</button>`;
+      <button type="button" class="btn add-journey" data-act="add-journey">${icon("plus")} ${esc(t("ed.addJourney"))}</button>`;
     markUnknown();
   }
 
@@ -93,14 +95,14 @@ export function createEditor(root, { near = () => null, distance = null } = {}) 
       const bad = input.value.trim() !== "" && !exactStop(stops, input.value);
       input.classList.toggle("unknown", bad);
       note.hidden = !bad;
-      note.textContent = bad ? "Not a PID stop name: pick one from the list." : "";
+      note.textContent = bad ? t("ed.unknown") : "";
     }
   }
 
   function showSuggestions(input) {
     const box = input.parentElement.querySelector(".suggest");
     if (!stops) {
-      box.innerHTML = `<p class="suggest-empty">Loading stops…</p>`;
+      box.innerHTML = `<p class="suggest-empty">${esc(t("ed.loadingStops"))}</p>`;
       box.hidden = false;
       return;
     }
@@ -226,7 +228,7 @@ export function createEditor(root, { near = () => null, distance = null } = {}) 
         draft[j].legs.splice(k, 1);
         break;
       case "reverse":
-        draft.splice(j + 1, 0, reverseJourney(draft[j], takenIds()));
+        draft.splice(j + 1, 0, reverseJourney(draft[j], takenIds(), t("journey.backSuffix")));
         break;
       default:
         return;
@@ -250,6 +252,8 @@ export function createEditor(root, { near = () => null, distance = null } = {}) 
       }
       return out;
     },
+    /** Draw again, e.g. after the language changed (the draft is kept). */
+    rerender: () => render(),
     stopsLoaded: () => Boolean(stops?.length),
     stops: () => stops ?? [],
   };

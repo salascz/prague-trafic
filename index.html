@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="cs">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -19,13 +19,13 @@
 <body>
   <div class="app">
     <header class="appbar">
-      <div id="journeys" class="segmented" role="tablist" aria-label="Journey"></div>
-      <button id="open-settings" class="icon-btn" aria-label="Settings" title="Settings"></button>
+      <div id="journeys" class="segmented" role="tablist" aria-label="Journey" data-i18n-aria-label="aria.journeys"></div>
+      <button id="open-settings" class="icon-btn" aria-label="Settings" title="Settings" data-i18n-aria-label="set.title" data-i18n-title="set.title"></button>
     </header>
 
     <div id="status" class="status"></div>
     <div id="notices" class="notices"></div>
-    <div id="legs" class="from" aria-label="Start from"></div>
+    <div id="legs" class="from" aria-label="Start from" data-i18n-aria-label="aria.startFrom"></div>
 
     <main id="trip" aria-live="polite"></main>
 
@@ -34,60 +34,67 @@
       <div id="map" class="map" hidden></div>
     </section>
 
-    <p class="credits">Data: PID / Golemio · Map: OpenStreetMap</p>
+    <p class="credits" data-i18n="credits">Data: PID / Golemio · Map: OpenStreetMap</p>
   </div>
 
-  <aside id="vehicle-sheet" class="sheet" hidden aria-label="Vehicle details"></aside>
+  <aside id="vehicle-sheet" class="sheet" hidden aria-label="Vehicle details" data-i18n-aria-label="aria.vehicle"></aside>
 
   <dialog id="settings">
     <form method="dialog" id="settings-form">
       <div class="dialog-head">
-        <h2>Settings</h2>
-        <button value="cancel" class="icon-btn" id="close-settings" aria-label="Close" formnovalidate></button>
+        <h2 data-i18n="set.title">Settings</h2>
+        <button value="cancel" class="icon-btn" id="close-settings" aria-label="Close" data-i18n-aria-label="close" formnovalidate></button>
       </div>
 
       <div class="group">
         <label class="field">
-          <span class="label">Golemio API key</span>
-          <input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your key">
+          <span class="label" data-i18n="set.language">Language</span>
+          <select id="language">
+            <option value="auto" data-i18n="lang.auto">Automatic (device language)</option>
+            <option value="cs">Čeština</option>
+            <option value="en">English</option>
+          </select>
         </label>
-        <p class="help">Stored only on this device. Get a free key at
-          <a href="https://api.golemio.cz/api-keys/" target="_blank" rel="noopener">api.golemio.cz</a>.
-          Without a key the app shows demo data.</p>
+      </div>
+
+      <div class="group">
+        <label class="field">
+          <span class="label" data-i18n="set.apiKey">Golemio API key</span>
+          <input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your key" data-i18n-placeholder="set.apiKeyPlaceholder">
+        </label>
+        <p class="help" data-i18n-html="set.apiKeyHelp"></p>
       </div>
 
       <div class="group">
         <label class="switch-row">
-          <span>Use my location for walking times</span>
+          <span data-i18n="set.useLocation">Use my location for walking times</span>
           <input id="use-location" type="checkbox" role="switch">
         </label>
         <div class="row">
-          <label class="field"><span class="label">Walking speed, km/h</span>
+          <label class="field"><span class="label" data-i18n="set.walkSpeed">Walking speed, km/h</span>
             <input id="walk-speed" type="number" min="2" max="8" step="0.1" inputmode="decimal"></label>
-          <label class="field"><span class="label">Detour factor</span>
+          <label class="field"><span class="label" data-i18n="set.detour">Detour factor</span>
             <input id="walk-detour" type="number" min="1" max="2" step="0.05" inputmode="decimal"></label>
         </div>
       </div>
 
       <div class="group journeys-group">
-        <span class="label">Journeys</span>
-        <p class="help top">Each leg is one ride: where you get on and where you get off. Leave Lines empty to
-          take any line that goes there; the direction is worked out automatically.</p>
+        <span class="label" data-i18n="set.journeys">Journeys</span>
+        <p class="help top" data-i18n="set.journeysHelp"></p>
         <div id="journey-editor"></div>
         <details id="journeys-text" class="advanced">
-          <summary>Edit as text</summary>
-          <textarea id="journeys-json" rows="12" spellcheck="false" aria-label="Journeys as JSON"></textarea>
-          <p class="help">Each leg has <code>from</code> and <code>to</code> (PID stop names), and optionally
-            <code>routes</code> (e.g. <code>["7"]</code>) and <code>transferMinutes</code>.</p>
+          <summary data-i18n="set.asText">Edit as text</summary>
+          <textarea id="journeys-json" rows="12" spellcheck="false" aria-label="Journeys as JSON" data-i18n-aria-label="set.asTextLabel"></textarea>
+          <p class="help" data-i18n-html="set.jsonHelp"></p>
         </details>
-        <button type="button" id="reset-journeys" class="text-btn">Reset to default journeys</button>
+        <button type="button" id="reset-journeys" class="text-btn" data-i18n="set.reset">Reset to default journeys</button>
       </div>
 
       <p id="settings-errors" class="form-error" hidden></p>
 
       <div class="actions">
-        <button value="cancel" class="btn" formnovalidate>Cancel</button>
-        <button type="button" id="save-settings" class="btn btn-primary">Save</button>
+        <button value="cancel" class="btn" formnovalidate data-i18n="set.cancel">Cancel</button>
+        <button type="button" id="save-settings" class="btn btn-primary" data-i18n="set.save">Save</button>
       </div>
     </form>
   </dialog>

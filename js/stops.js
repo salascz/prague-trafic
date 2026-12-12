@@ -81,8 +81,8 @@ export function parseRoutes(text) {
 }
 
 /** The way back: legs in reverse order, each with from and to swapped. */
-export function reverseJourney(journey, taken) {
-  const name = `${journey.name} (back)`;
+export function reverseJourney(journey, taken, suffix = " (back)") {
+  const name = `${journey.name}${suffix}`;
   return {
     id: makeId(name, taken),
     name,

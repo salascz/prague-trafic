@@ -35,7 +35,8 @@ import { icon } from "./icons.js";
 import { distanceMeters } from "./geo.js";
 import { createEditor } from "./editor.js";
 import { unknownStops } from "./stops.js";
-import { lineColor, typeLabel } from "./lines.js";
+import { lineColor, typeLabel, typeObject } from "./lines.js";
+import { t, setLanguage, applyStatic, lang, dictionaries } from "./i18n.js";
 
 const $ = (id) => document.getElementById(id);
 const FORCE_DEMO = new URLSearchParams(location.search).has("demo");
@@ -61,8 +62,18 @@ const MANUAL_MIN_MS = 10_000;
 // Rough average speeds (m/min) to spot a vehicle that cannot make its departure time.
 const SPEED_M_PER_MIN = { 0: 300, 1: 600, 2: 1000, 3: 350 };
 
+setLanguage(loadSettings().language);
+
+// The default journeys keep default names in the current language: a journey whose
+// name is still "To work" / "Do práce" (or "Home" / "Domů") is shown translated.
+const NAME_KEYS = { "to-work": "journey.toWork", home: "journey.home" };
+const defaultNames = (key) => Object.values(dictionaries).map((d) => d[key]);
+const localizeNames = (journeys) =>
+  journeys.map((j) => (NAME_KEYS[j.id] && defaultNames(NAME_KEYS[j.id]).includes(j.name) ? { ...j, name: t(NAME_KEYS[j.id]) } : j));
+const localizedDefaults = () => localizeNames(structuredClone(DEFAULT_JOURNEYS));
+
 const state = {
-  journeys: loadJourneys(),
+  journeys: localizeNames(loadJourneys()),
   settings: loadSettings(),
   journeyId: null,
   pinnedLeg: null,
@@ -119,18 +130,20 @@ function fmtCountdown(ms) {
 const fmtMeters = (m) => (m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m / 10) * 10} m`);
 const fmtAgo = (ms) => {
   const s = Math.max(0, Math.round(ms / 1000));
-  return s < 60 ? `${s} s ago` : `${Math.round(s / 60)} min ago`;
+  return s < 60 ? t("ago.s", { n: s }) : t("ago.min", { n: Math.round(s / 60) });
 };
 
 function fmtDelay(entry) {
-  if (entry.canceled) return `<span class="delay very-late">cancelled</span>`;
-  if (entry.delaySec == null) return `<span class="delay unknown">sched.</span>`;
+  if (entry.canceled) return `<span class="delay very-late">${t("delay.cancelled")}</span>`;
+  if (entry.delaySec == null) return `<span class="delay unknown">${t("delay.sched")}</span>`;
   const min = Math.round(entry.delaySec / 60);
-  if (min <= 0) return `<span class="delay on-time">${min < 0 ? `${min}` : "on time"}</span>`;
+  if (min <= 0) return `<span class="delay on-time">${min < 0 ? `${min}` : t("delay.onTime")}</span>`;
   return `<span class="delay ${min >= 5 ? "very-late" : "late"}">+${min}</span>`;
 }
 
-const platformText = (platform, routeType) => (!platform ? "" : routeType === 2 ? `track ${platform}` : `platform ${platform}`);
+const platformText = (platform, routeType) => (!platform ? "" : t(routeType === 2 ? "track" : "platform", { p: platform }));
+/** Text for an error: API errors carry a message code (see i18n.js). */
+const errorText = (e) => (e instanceof ApiError ? t(`err.${e.code}`, e.params) : t("err.unexpected", { msg: e.message }));
 
 const lineStyle = (type, route) => {
   const { bg, fg } = lineColor(type, route);
@@ -222,8 +235,8 @@ async function refresh() {
     const known = new Set([...mergeStops(departures, arrivals).values()].map((s) => s.name));
     const seen = new Set();
     const infotexts = [...(depRaw.infotexts ?? []), ...(arrRaw.infotexts ?? [])]
-      .map((t) => t.text_en || t.text)
-      .filter((t) => t && !seen.has(t) && seen.add(t));
+      .map((x) => ({ cs: x.text, en: x.text_en }))
+      .filter((x) => x.cs && !seen.has(x.cs) && seen.add(x.cs));
     const boards = {
       departures,
       arrivals,
@@ -249,7 +262,7 @@ async function refresh() {
       state.error = null;
       state.retryAt = rateLimitedUntil();
     } else {
-      state.error = e instanceof ApiError ? e.message : `Unexpected error: ${e.message}`;
+      state.error = errorText(e);
       // Back off on errors; longer when the key is wrong.
       const wait = e.status === 401 || e.status === 403 ? 600 : 30;
       state.retryAt = Date.now() + wait * 1000;
@@ -291,7 +304,7 @@ async function refreshVehicles() {
     if (e.name === "AbortError") return;
     // Rate-limited: keep showing the last positions.
     if (e.status === 429 && state.vehicles) return;
-    state.vehicles = { list: [], fetchedAt: Date.now(), error: e.message };
+    state.vehicles = { list: [], fetchedAt: Date.now(), error: errorText(e) };
   }
   render();
 }
@@ -365,7 +378,7 @@ let watchId = null;
 function startLocation() {
   if (!state.settings.useLocation || watchId != null) return;
   if (!("geolocation" in navigator)) {
-    state.locationError = "No location service";
+    state.locationError = "loc.noService";
     return;
   }
   watchId = navigator.geolocation.watchPosition(
@@ -378,7 +391,7 @@ function startLocation() {
       if (state.journeyId !== before) requestRefresh();
     },
     (err) => {
-      state.locationError = err.code === err.PERMISSION_DENIED ? "Location not allowed" : "Location unavailable";
+      state.locationError = err.code === err.PERMISSION_DENIED ? "loc.denied" : "loc.unavailable";
       render();
     },
     { enableHighAccuracy: true, maximumAge: 10_000, timeout: 20_000 },
@@ -410,24 +423,24 @@ function renderTabs() {
 function renderStatus(start) {
   const j = journey();
   let loc;
-  if (!state.settings.useLocation) loc = `<span class="pill grow">${icon("map-pin")}<span>Location off</span></span>`;
+  if (!state.settings.useLocation) loc = `<span class="pill grow">${icon("map-pin")}<span>${t("loc.off")}</span></span>`;
   else if (state.locationError)
-    loc = `<span class="pill grow warn" title="iPhone: Settings → Privacy → Location Services → Safari Websites">${icon("circle-alert")}<span>${esc(state.locationError)}</span></span>`;
-  else if (!state.position) loc = `<span class="pill grow">${icon("locate-fixed")}<span>Locating…</span></span>`;
+    loc = `<span class="pill grow warn" title="${esc(t("loc.help"))}">${icon("circle-alert")}<span>${esc(t(state.locationError))}</span></span>`;
+  else if (!state.position) loc = `<span class="pill grow">${icon("locate-fixed")}<span>${t("loc.locating")}</span></span>`;
   else {
     const near = nearestStop(state.position, j.legs[start.index].from, stops());
-    const text = near ? `${fmtMeters(near.meters)} to ${esc(near.stop.name)}` : `±${Math.round(state.position.accuracy)} m`;
+    const text = near ? t("loc.toStop", { dist: fmtMeters(near.meters), stop: esc(near.stop.name) }) : `±${Math.round(state.position.accuracy)} m`;
     loc = `<span class="pill grow">${icon("map-pin")}<span>${text}</span></span>`;
   }
 
   let live;
-  if (state.loading && !state.boards) live = `<span class="dot"></span><span>Loading</span>`;
-  else if (rateLimitedUntil()) live = `<span class="dot off"></span><span>Paused</span>`;
-  else if (state.error) live = `<span class="dot off"></span><span>Offline</span>`;
-  else if (state.boards?.demo) live = `<span class="dot demo"></span><span>Demo</span>`;
-  else if (state.boards) live = `<span class="dot live"></span><span>Live · <span data-age></span></span>`;
+  if (state.loading && !state.boards) live = `<span class="dot"></span><span>${t("live.loading")}</span>`;
+  else if (rateLimitedUntil()) live = `<span class="dot off"></span><span>${t("live.paused")}</span>`;
+  else if (state.error) live = `<span class="dot off"></span><span>${t("live.offline")}</span>`;
+  else if (state.boards?.demo) live = `<span class="dot demo"></span><span>${t("live.demo")}</span>`;
+  else if (state.boards) live = `<span class="dot live"></span><span>${t("live.live")} · <span data-age></span></span>`;
   else live = `<span class="dot"></span><span>…</span>`;
-  setHtml($("status"), `${loc}<button class="pill" id="refresh" title="Refresh now">${live}</button>`);
+  setHtml($("status"), `${loc}<button class="pill" id="refresh" title="${esc(t("live.refresh"))}">${live}</button>`);
 }
 
 function renderNotices() {
@@ -438,20 +451,21 @@ function renderNotices() {
     items.push([
       "error",
       "clock",
-      `The PID service asked the app to slow down. Trying again in <b data-retry>${fmtCountdown(waitUntil - Date.now())}</b>, no need to reload.`,
+      t("n.rateLimited", { time: `<b data-retry>${fmtCountdown(waitUntil - Date.now())}</b>` }),
     ]);
   const unknown = [...new Set(state.boards?.unknownNames ?? [])];
   if (unknown.length && state.boards.demo)
-    items.push(["info", "info", `Demo data only covers the default journeys, not ${unknown.map(esc).join(", ")}.`]);
+    items.push(["info", "info", t("n.demoOnly", { names: unknown.map(esc).join(", ") })]);
   else if (unknown.length)
-    items.push(["error", "circle-alert", `Unknown stop names: ${unknown.map(esc).join(", ")}. Check them in Settings.`]);
+    items.push(["error", "circle-alert", t("n.unknown", { names: unknown.map(esc).join(", ") })]);
   if (state.boards?.truncated?.length)
-    items.push(["error", "triangle-alert", `Some later departures may be missing at ${state.boards.truncated.map(esc).join(", ")}.`]);
+    items.push(["error", "triangle-alert", t("n.truncated", { names: state.boards.truncated.map(esc).join(", ") })]);
   if (state.boards && !state.boards.demo && Date.now() - state.boards.fetchedAt > STALE_MS)
-    items.push(["error", "wifi-off", `No fresh data since ${fmtTime(state.boards.fetchedAt)}.`]);
-  if (FORCE_DEMO) items.push(["demo", "info", `Demo data, because the address ends with <b>?demo</b>. <a href="./">Open live departures</a>.`]);
-  else if (isDemo()) items.push(["demo", "info", "Demo data. Add your Golemio API key in Settings to see live departures."]);
-  for (const t of state.boards?.infotexts ?? []) items.push(["", "info", esc(t)]);
+    items.push(["error", "wifi-off", t("n.stale", { time: fmtTime(state.boards.fetchedAt) })]);
+  if (FORCE_DEMO) items.push(["demo", "info", t("n.forceDemo")]);
+  else if (isDemo()) items.push(["demo", "info", t("n.demo")]);
+  // PID service notices come in Czech, most also in English.
+  for (const text of state.boards?.infotexts ?? []) items.push(["", "info", esc((lang() === "en" && text.en) || text.cs)]);
   setHtml($("notices"), items.map(([cls, ic, text]) => `<div class="notice ${cls}">${icon(ic)}<div>${text}</div></div>`).join(""));
 }
 
@@ -460,12 +474,12 @@ function renderLegs(start) {
   if (j.legs.length < 2) return setHtml($("legs"), "");
   setHtml(
     $("legs"),
-    `<span class="label">From</span>` +
+    `<span class="label">${t("legs.from")}</span>` +
       j.legs
         .map((leg, i) => {
           const pressed = i === start.index;
           const name = Array.isArray(leg.from) ? leg.from[0] : leg.from;
-          return `<button class="chip" data-leg="${i}" aria-pressed="${pressed}">${esc(name)}${pressed && start.auto ? ' <span class="auto">· auto</span>' : ""}</button>`;
+          return `<button class="chip" data-leg="${i}" aria-pressed="${pressed}">${esc(name)}${pressed && start.auto ? ` <span class="auto">· ${t("legs.auto")}</span>` : ""}</button>`;
         })
         .join(""),
   );
@@ -478,18 +492,18 @@ function liveChip(step, vehicle, now) {
   const { dep } = step;
   let text;
   let warn = false;
-  if (vehicle.progress === "not-started") text = "on its previous run";
-  else if (vehicle.progress === "at-stop") text = "at the stop";
+  if (vehicle.progress === "not-started") text = t("chip.notStarted");
+  else if (vehicle.progress === "at-stop") text = t("chip.atStop");
   else if (vehicle.metersToStop != null) {
-    text = `${fmtMeters(vehicle.metersToStop)} away`;
+    text = t("chip.away", { dist: fmtMeters(vehicle.metersToStop) });
     const speed = SPEED_M_PER_MIN[dep.routeType] ?? 350;
     const etaMs = (vehicle.metersToStop / speed) * 60_000;
     if (vehicle.progress === "approaching" && now + etaMs > dep.time + 90_000) {
-      text = `running late, ${fmtMeters(vehicle.metersToStop)} away`;
+      text = t("chip.late", { dist: fmtMeters(vehicle.metersToStop) });
       warn = true;
     }
-  } else text = "on the map";
-  return `<button class="live-chip${warn ? " warn" : ""}" data-vehicle="${esc(vehicle.vehicleId)}">${icon("radio")}Live · ${text}</button>`;
+  } else text = t("chip.onMap");
+  return `<button class="live-chip${warn ? " warn" : ""}" data-vehicle="${esc(vehicle.vehicleId)}">${icon("radio")}${t("live.live")} · ${text}</button>`;
 }
 
 function altsHtml(step) {
@@ -499,7 +513,10 @@ function altsHtml(step) {
       const d = a.opt.dep;
       const chosen = d.tripId === step.dep.tripId;
       const spare = Math.round(a.spareMs / 60_000);
-      const note = a.spareMs < 0 ? `<span class="alt-note bad">${Math.max(1, Math.ceil(-a.spareMs / 60_000))} min short</span>` : `<span class="alt-note">${spare} min spare</span>`;
+      const note =
+        a.spareMs < 0
+          ? `<span class="alt-note bad">${t("alt.short", { n: Math.max(1, Math.ceil(-a.spareMs / 60_000)) })}</span>`
+          : `<span class="alt-note">${t("alt.spare", { n: spare })}</span>`;
       return `<button class="alt" role="option" aria-selected="${chosen}" data-alt-pick="${step.legIndex}" data-trip="${esc(d.tripId)}">
         <span class="badge" style="${lineStyle(d.routeType, d.route)}">${esc(d.route)}</span>
         <span class="alt-time">${fmtTime(d.scheduled)}</span>${fmtDelay(d)}${note}</button>`;
@@ -511,7 +528,7 @@ function rideHtml(step, vehicle, now) {
   const { dep, arr } = step;
   const canChange = (step.alternatives?.length ?? 0) > 1;
   const change = canChange
-    ? `<button class="change-btn" data-alt-toggle="${step.legIndex}" aria-expanded="${state.altOpen === step.legIndex}">${step.pinned ? "Chosen · change" : "Change"}</button>`
+    ? `<button class="change-btn" data-alt-toggle="${step.legIndex}" aria-expanded="${state.altOpen === step.legIndex}">${t(step.pinned ? "change.chosen" : "change")}</button>`
     : "";
   const style = lineStyle(dep.routeType, dep.route);
   const platform = platformText(dep.platform, dep.routeType);
@@ -544,17 +561,17 @@ const walkSeg = (text) =>
 
 function walkHtml(step, isFirst) {
   if (isFirst) {
-    if (step.minutes == null) return step.meters != null ? walkSeg(`${fmtMeters(step.meters)} away: too far to estimate the walk`) : "";
+    if (step.minutes == null) return step.meters != null ? walkSeg(t("walk.far", { dist: fmtMeters(step.meters) })) : "";
     const dist = step.meters != null ? ` · ${fmtMeters(step.meters)}` : "";
-    return walkSeg(`Walk ${step.minutes} min${dist}`);
+    return walkSeg(`${t("walk.min", { n: step.minutes })}${dist}`);
   }
-  const what = step.minutes === 0 ? "Change on the same platform" : `Walk ${step.minutes} min`;
+  const what = step.minutes === 0 ? t("walk.samePlatform") : t("walk.min", { n: step.minutes });
   if ((step.spareMs ?? 0) < 0) {
     const short = Math.max(1, Math.ceil(-step.spareMs / 60_000));
-    return walkSeg(`${what} <span class="spare short">${short} min short: hurry, or hope it's late</span>`);
+    return walkSeg(`${what} <span class="spare short">${t("walk.short", { n: short })}</span>`);
   }
   const spare = Math.floor(step.spareMs / 60_000);
-  return walkSeg(`${what} <span class="spare${spare < 2 ? " tight" : ""}">${spare} min to spare</span>`);
+  return walkSeg(`${what} <span class="spare${spare < 2 ? " tight" : ""}">${t("walk.spare", { n: spare })}</span>`);
 }
 
 function urgency(it, now) {
@@ -565,14 +582,14 @@ function urgency(it, now) {
 
 function countdownLabel(it, now) {
   const { slack } = urgency(it, now);
-  if (it.missed) return ["Only if it's late", slack < 0 ? `−${fmtCountdown(-slack)}` : fmtCountdown(slack)];
+  if (it.missed) return [t("cd.onlyIfLate"), slack < 0 ? `−${fmtCountdown(-slack)}` : fmtCountdown(slack)];
   if (it.walkMinutes != null) {
-    if (slack < 0) return ["Hurry", `−${fmtCountdown(-slack)}`];
-    if (slack < 30_000) return ["Leave", "now"];
-    return ["Leave in", fmtCountdown(slack)];
+    if (slack < 0) return [t("cd.hurry"), `−${fmtCountdown(-slack)}`];
+    if (slack < 30_000) return [t("cd.leave"), t("cd.now")];
+    return [t("cd.leaveIn"), fmtCountdown(slack)];
   }
-  if (slack < 30_000) return ["Departs", "now"];
-  return ["Departs in", fmtCountdown(slack)];
+  if (slack < 30_000) return [t("cd.departs"), t("cd.now")];
+  return [t("cd.departsIn"), fmtCountdown(slack)];
 }
 
 function tripHtml(plan, index, now, vehicleByTrip) {
@@ -582,16 +599,16 @@ function tripHtml(plan, index, now, vehicleByTrip) {
   const duration = it.arrivalAt ? Math.round((it.arrivalAt - start) / 60_000) : null;
   const { cls } = urgency(it, now);
   const hint = it.missed
-    ? `You would reach ${esc(ride0.dep.stopName)} about ${Math.max(1, Math.round(-it.slackMs / 60_000))} min after it is due. Check the live position.`
+    ? t("hint.missed", { stop: esc(ride0.dep.stopName), n: Math.max(1, Math.round(-it.slackMs / 60_000)) })
     : it.walkMinutes != null
-      ? `Leave at ${fmtTime(it.leaveAt)} for the ${typeLabel(ride0.dep.routeType).toLowerCase()} at ${fmtTime(ride0.dep.time)}`
-      : `${typeLabel(ride0.dep.routeType)} ${esc(ride0.dep.route)} from ${esc(ride0.dep.stopName)}`;
+      ? t("hint.leave", { leave: fmtTime(it.leaveAt), type: typeObject(ride0.dep.routeType), dep: fmtTime(ride0.dep.time) })
+      : t("hint.ride", { type: typeLabel(ride0.dep.routeType), route: esc(ride0.dep.route), stop: esc(ride0.dep.stopName) });
 
   const steps = it.steps
     .map((s, i) => {
       if (s.type === "walk") return walkHtml(s, i === 0);
       if (s.type === "ride") return rideHtml(s, vehicleByTrip.get(s.dep.tripId), now);
-      return `<li class="missing">${icon("triangle-alert")}No connection yet for ${esc(s.leg.from)} → ${esc(s.leg.to)} in the loaded data.</li>`;
+      return `<li class="missing">${icon("triangle-alert")}${t("missing", { from: esc(s.leg.from), to: esc(s.leg.to) })}</li>`;
     })
     .join("");
 
@@ -599,9 +616,9 @@ function tripHtml(plan, index, now, vehicleByTrip) {
   const pager =
     n > 1
       ? `<div class="pager">
-          <button data-page="-1" ${index === 0 ? "disabled" : ""}>${icon("chevron-left")}Earlier</button>
-          <span class="pos">${index + 1} of ${n}</span>
-          <button data-page="1" ${index === n - 1 ? "disabled" : ""}>Next${icon("chevron-right")}</button>
+          <button data-page="-1" ${index === 0 ? "disabled" : ""}>${icon("chevron-left")}${t("pager.earlier")}</button>
+          <span class="pos">${t("pager.pos", { i: index + 1, n })}</span>
+          <button data-page="1" ${index === n - 1 ? "disabled" : ""}>${t("pager.next")}${icon("chevron-right")}</button>
         </div>`
       : "";
 
@@ -612,7 +629,7 @@ function tripHtml(plan, index, now, vehicleByTrip) {
           <div class="countdown" data-countdown></div>
           <div class="hint">${hint}</div>
         </div>
-        ${it.arrivalAt ? `<div class="summary"><div class="eyebrow">Arrive</div><div class="arr">${fmtTime(it.arrivalAt)}</div>${duration != null ? `<div class="dur">${duration} min</div>` : ""}</div>` : ""}
+        ${it.arrivalAt ? `<div class="summary"><div class="eyebrow">${t("arrive")}</div><div class="arr">${fmtTime(it.arrivalAt)}</div>${duration != null ? `<div class="dur">${duration} min</div>` : ""}</div>` : ""}
       </div>
       <ol class="timeline">${steps}</ol>
       ${pager}
@@ -621,10 +638,10 @@ function tripHtml(plan, index, now, vehicleByTrip) {
 
 function laterHtml(plan, index) {
   if (plan.itineraries.length < 2) return "";
-  return `<div class="later"><span class="label">Departures</span>${plan.itineraries
+  return `<div class="later"><span class="label">${t("departures")}</span>${plan.itineraries
     .map((it, i) => {
       const r = firstRide(it).dep;
-      return `<button data-pick="${i}" aria-current="${i === index}"${it.missed ? ' class="missed" title="Only if it runs late"' : ""}><span class="badge" style="${lineStyle(r.routeType, r.route)}">${esc(r.route)}</span>${fmtTime(r.scheduled)}</button>`;
+      return `<button data-pick="${i}" aria-current="${i === index}"${it.missed ? ` class="missed" title="${esc(t("missedTitle"))}"` : ""}><span class="badge" style="${lineStyle(r.routeType, r.route)}">${esc(r.route)}</span>${fmtTime(r.scheduled)}</button>`;
     })
     .join("")}</div>`;
 }
@@ -635,7 +652,7 @@ function renderTrip(start) {
   const el = $("trip");
   view = null;
   if (!state.boards) {
-    setHtml(el, `<div class="empty"><div class="spinner"></div>${state.error ? "No data yet." : "Loading departures…"}</div>`);
+    setHtml(el, `<div class="empty"><div class="spinner"></div>${t(state.error ? "empty.noData" : "empty.loading")}</div>`);
     return { plan: null, vehicles: { mine: [], others: [] } };
   }
   const now = Date.now();
@@ -644,7 +661,7 @@ function renderTrip(start) {
   const vehicleByTrip = new Map(vehicles.mine.map((v) => [v.tripId, v]));
 
   if (!plan.itineraries.length) {
-    setHtml(el, `<div class="empty">${icon("clock")}No connections in the next 90 minutes.</div>`);
+    setHtml(el, `<div class="empty">${icon("clock")}${t("empty.none")}</div>`);
     return { plan, vehicles };
   }
   // Keep showing the chosen connection; when it is gone, fall back to the first.
@@ -658,7 +675,8 @@ function renderTrip(start) {
 
   let html = tripHtml(plan, index, now, vehicleByTrip) + laterHtml(plan, index);
   if (plan.cancelled.length) {
-    html += `<p class="cancelled">Cancelled: ${plan.cancelled.map((d) => `${esc(d.route)} ${fmtTime(d.scheduled)} → ${esc(d.headsign)}`).join(", ")}</p>`;
+    const list = plan.cancelled.map((d) => `${esc(d.route)} ${fmtTime(d.scheduled)} → ${esc(d.headsign)}`).join(", ");
+    html += `<p class="cancelled">${t("cancelled", { list })}</p>`;
   }
   setHtml(el, html);
   return { plan, vehicles, index };
@@ -671,9 +689,9 @@ let lastVehiclesKey = "";
 
 function renderMapToggle() {
   const n = state.vehicles?.list?.length ?? 0;
-  const sub = !state.mapOpen && n ? `<span class="sub">· ${n} vehicles live</span>` : "";
+  const sub = !state.mapOpen && n ? `<span class="sub">· ${t("map.live", { n })}</span>` : "";
   const btn = $("toggle-map");
-  setHtml(btn, `${icon("map")}<span>Map</span>${sub}${icon("chevron-right", "chev")}`);
+  setHtml(btn, `${icon("map")}<span>${t("map")}</span>${sub}${icon("chevron-right", "chev")}`);
   btn.setAttribute("aria-expanded", String(state.mapOpen));
   $("map").hidden = !state.mapOpen;
 }
@@ -712,7 +730,7 @@ function renderSheet(vehicles) {
   const d = sh.detail;
   const route = d?.route ?? v?.route ?? "";
   const type = d?.routeType ?? v?.routeType;
-  const sub = [typeLabel(type), d?.model, d?.registration ? `No. ${d.registration}` : null].filter(Boolean).map(esc).join(" · ");
+  const sub = [typeLabel(type), d?.model, d?.registration ? t("sheet.no", { n: d.registration }) : null].filter(Boolean).map(esc).join(" · ");
   const head = `
     <div class="grab"></div>
     <div class="sheet-head">
@@ -721,7 +739,7 @@ function renderSheet(vehicles) {
         <div class="sheet-title">${icon("arrow-right")}${esc(d?.headsign ?? v?.trip?.headsign ?? "")}</div>
         <div class="sheet-sub">${sub}</div>
       </div>
-      <button class="icon-btn" data-close aria-label="Close">${icon("x")}</button>
+      <button class="icon-btn" data-close aria-label="${esc(t("close"))}">${icon("x")}</button>
     </div>`;
 
   let body = "";
@@ -733,36 +751,37 @@ function renderSheet(vehicles) {
       const m = Math.round(d.delaySec / 60);
       facts.push(
         m <= 0
-          ? `<span class="fact ok">${icon("clock")}On time</span>`
-          : `<span class="fact ${m >= 5 ? "bad" : "warn"}">${icon("clock")}${m} min late</span>`,
+          ? `<span class="fact ok">${icon("clock")}${t("sheet.onTime")}</span>`
+          : `<span class="fact ${m >= 5 ? "bad" : "warn"}">${icon("clock")}${t("sheet.late", { n: m })}</span>`,
       );
     }
-    if (d.updatedAt) facts.push(`<span class="fact">${icon("radio")}Position <span data-pos-age></span></span>`);
-    if (d.state === "at_stop") facts.push(`<span class="fact">At a stop</span>`);
-    if (d.accessible) facts.push(`<span class="fact">${icon("accessibility")}Low-floor</span>`);
-    if (d.airConditioned) facts.push(`<span class="fact">${icon("snowflake")}Air-conditioned</span>`);
-    if (d.usb) facts.push(`<span class="fact">${icon("usb")}USB charging</span>`);
+    if (d.updatedAt) facts.push(`<span class="fact">${icon("radio")}${t("sheet.position")} <span data-pos-age></span></span>`);
+    if (d.state === "at_stop") facts.push(`<span class="fact">${t("sheet.atStop")}</span>`);
+    if (d.accessible) facts.push(`<span class="fact">${icon("accessibility")}${t("sheet.lowFloor")}</span>`);
+    if (d.airConditioned) facts.push(`<span class="fact">${icon("snowflake")}${t("sheet.ac")}</span>`);
+    if (d.usb) facts.push(`<span class="fact">${icon("usb")}${t("sheet.usb")}</span>`);
 
     let yours = "";
     if (v?.trip) {
       const stop = v.trip.boardStop;
       const where =
         v.progress === "not-started"
-          ? ", still finishing its previous run"
+          ? t("sheet.whereNotStarted")
           : v.progress === "at-stop"
-            ? ", now at the stop"
+            ? t("sheet.whereAtStop")
             : v.metersToStop != null
-              ? `, now ${fmtMeters(v.metersToStop)} away`
+              ? t("sheet.whereAway", { dist: fmtMeters(v.metersToStop) })
               : "";
-      yours = `<div class="yours">Your ride: boards at <b>${esc(stop?.name ?? "")}${stop?.platform ? ` ${esc(stop.platform)}` : ""}</b> at ${fmtTime(v.trip.depTime)}${where}.</div>`;
+      const at = `<b>${esc(stop?.name ?? "")}${stop?.platform ? ` ${esc(stop.platform)}` : ""}</b>`;
+      yours = `<div class="yours">${t("sheet.yours", { stop: at, time: fmtTime(v.trip.depTime), where })}</div>`;
     }
     const mineName = v?.trip?.boardStop?.name;
     const next = d.nextStops.length
-      ? `<div class="section-title">Next stops</div><ol class="next-stops">${d.nextStops
+      ? `<div class="section-title">${t("sheet.next")}</div><ol class="next-stops">${d.nextStops
           .map((s) => `<li class="${s.name === mineName ? "mine" : ""}"><span>${esc(s.name)}</span><span class="t">${s.time ? fmtTime(s.time) : ""}</span></li>`)
           .join("")}</ol>`
       : "";
-    body = `<div class="facts">${facts.join("")}</div>${yours}${next}${d.operator ? `<p class="muted">Operated by ${esc(d.operator)}</p>` : ""}`;
+    body = `<div class="facts">${facts.join("")}</div>${yours}${next}${d.operator ? `<p class="muted">${t("sheet.operator", { op: esc(d.operator) })}</p>` : ""}`;
   }
   setHtml(el, head + body);
 }
@@ -778,12 +797,12 @@ async function loadSheet(vehicleId, { quiet = false } = {}) {
     const raw = isDemo() ? demoVehicleDetail(vehicleId, now) : await fetchVehicleDetail(vehicleId, { apiKey: state.settings.apiKey });
     if (state.sheet?.vehicleId !== vehicleId) return; // closed or switched meanwhile
     const detail = normalizeVehicleDetail(raw, now);
-    if (!detail) throw new ApiError("This vehicle is no longer tracked.", 404);
+    if (!detail) throw new ApiError("vehGone", 404);
     state.sheet = { vehicleId, loading: false, detail, error: null };
     showVehicleRoute(detail);
   } catch (e) {
     if (state.sheet?.vehicleId !== vehicleId) return;
-    state.sheet = { ...state.sheet, loading: false, error: e.status === 429 ? "Too many requests right now. Try again in a minute." : e.message };
+    state.sheet = { ...state.sheet, loading: false, error: e.status === 429 ? t("sheet.rateLimited") : errorText(e) };
   }
   render();
 }
@@ -846,8 +865,21 @@ function tick() {
 
 const editor = createEditor($("journey-editor"), { near: () => usablePosition(), distance: distanceMeters });
 
+let settingsSaved = false;
+
+/** Switch the interface language (also used to preview a choice in Settings). */
+function applyLanguage(pref) {
+  setLanguage(pref);
+  applyStatic();
+  state.journeys = localizeNames(state.journeys);
+  if ($("settings").open) editor.set(localizeNames(editor.get()));
+  render();
+}
+
 function openSettings() {
   const s = state.settings;
+  settingsSaved = false;
+  $("language").value = s.language ?? "auto";
   $("api-key").value = s.apiKey;
   $("use-location").checked = s.useLocation;
   $("walk-speed").value = ((s.walking.metersPerMinute * 60) / 1000).toFixed(1);
@@ -864,18 +896,18 @@ function saveSettingsFromForm() {
   try {
     // The text view, when open, is what the user is editing.
     journeys = $("journeys-text").open ? JSON.parse($("journeys-json").value) : editor.get();
-    errors.push(...validateJourneys(journeys));
+    errors.push(...validateJourneys(journeys, t));
     if (!errors.length && editor.stopsLoaded()) {
       const unknown = unknownStops(journeys, editor.stops());
-      if (unknown.length) errors.push(`Not PID stop names: ${unknown.join(", ")}. Pick stops from the suggestions.`);
+      if (unknown.length) errors.push(t("set.badStops", { names: unknown.join(", ") }));
     }
   } catch (e) {
-    errors.push(`Journeys are not valid JSON: ${e.message}`);
+    errors.push(t("set.badJson", { msg: e.message }));
   }
   const kmh = Number($("walk-speed").value);
   const detour = Number($("walk-detour").value);
-  if (!(kmh >= 2 && kmh <= 8)) errors.push("Walking speed must be between 2 and 8 km/h.");
-  if (!(detour >= 1 && detour <= 2)) errors.push("Detour factor must be between 1 and 2.");
+  if (!(kmh >= 2 && kmh <= 8)) errors.push(t("set.speed"));
+  if (!(detour >= 1 && detour <= 2)) errors.push(t("set.detourRange"));
   if (errors.length) {
     $("settings-errors").innerHTML = errors.map(esc).join("<br>");
     $("settings-errors").hidden = false;
@@ -884,8 +916,10 @@ function saveSettingsFromForm() {
 
   const prevKey = state.settings.apiKey;
   const prevJourneys = JSON.stringify(state.journeys);
+  settingsSaved = true;
   state.settings = {
     ...state.settings,
+    language: $("language").value,
     apiKey: $("api-key").value.trim(),
     useLocation: $("use-location").checked,
     walking: { metersPerMinute: (kmh * 1000) / 60, detourFactor: detour },
@@ -999,8 +1033,13 @@ $("toggle-map").addEventListener("click", () => toggleMap());
 $("open-settings").addEventListener("click", openSettings);
 $("save-settings").addEventListener("click", saveSettingsFromForm);
 $("reset-journeys").addEventListener("click", () => {
-  editor.set(DEFAULT_JOURNEYS);
-  $("journeys-json").value = JSON.stringify(DEFAULT_JOURNEYS, null, 2);
+  editor.set(localizedDefaults());
+  $("journeys-json").value = JSON.stringify(localizedDefaults(), null, 2);
+});
+// Picking a language shows it at once; Cancel goes back to the saved one.
+$("language").addEventListener("change", () => applyLanguage($("language").value));
+$("settings").addEventListener("close", () => {
+  if (!settingsSaved && (state.settings.language ?? "auto") !== $("language").value) applyLanguage(state.settings.language);
 });
 // Switching between the form and the text view carries the edits across.
 $("journeys-text").addEventListener("toggle", () => {
@@ -1014,7 +1053,7 @@ $("journeys-text").addEventListener("toggle", () => {
     $("settings-errors").hidden = true;
   } catch (e) {
     $("journeys-text").open = true;
-    $("settings-errors").textContent = `Journeys are not valid JSON: ${e.message}`;
+    $("settings-errors").textContent = t("set.badJson", { msg: e.message });
     $("settings-errors").hidden = false;
     return;
   }
@@ -1057,6 +1096,7 @@ if ("serviceWorker" in navigator && !location.hostname.match(/^(localhost|127\.0
   navigator.serviceWorker.register("sw.js").catch(() => {});
 }
 
+applyStatic();
 $("open-settings").innerHTML = icon("settings");
 $("close-settings").innerHTML = icon("x");
 if (state.mapOpen) toggleMap(true);
