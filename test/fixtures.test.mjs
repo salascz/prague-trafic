@@ -28,7 +28,13 @@ test("recorded live data: every leg has rides, all in the right direction", { sk
     assert.ok(itineraries.length > 0, `${journey.name}: no itineraries`);
   }
 
-  // The Vršovice tram leg towards Výtoň must board at platform A only (towards the centre).
-  const tram = rideOptions(DEFAULT_JOURNEYS[0].legs[1], departures, arrivals);
-  assert.ok(tram.every((o) => o.dep.stopId === "U463Z1P"), "tram to Výtoň boards at Nádraží Vršovice A");
+  // The same stop pair in opposite directions must never share a trip (direction comes from the data).
+  const there = rideOptions(DEFAULT_JOURNEYS[0].legs[1], departures, arrivals);
+  const back = new Set(rideOptions(DEFAULT_JOURNEYS[1].legs[0], departures, arrivals).map((o) => o.dep.tripId));
+  assert.ok(there.length && back.size);
+  assert.ok(there.every((o) => !back.has(o.dep.tripId)), "a trip listed in both directions");
+  // Each direction boards at its own platforms.
+  const herePlatforms = new Set(there.map((o) => o.dep.stopId));
+  const backDeps = rideOptions(DEFAULT_JOURNEYS[1].legs[0], departures, arrivals).map((o) => o.arr.stopId);
+  assert.ok(backDeps.every((id) => !herePlatforms.has(id)), "arrivals the other way come in at the boarding platforms");
 });

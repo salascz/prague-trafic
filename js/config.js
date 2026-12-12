@@ -8,21 +8,22 @@ import { validateJourneys } from "./planner.js";
 //   from, to         stop name (or a list of names) where you board and get off
 //   routes           optional: only these lines, e.g. ["7"]; default is any line that goes there
 //   transferMinutes  optional: fixed walk before this leg, instead of one computed from stop positions
+// An example: change it in Settings → Journeys.
 export const DEFAULT_JOURNEYS = [
   {
     id: "to-work",
     name: "To work",
     legs: [
-      { from: "Praha-Uhříněves", to: "Praha-Vršovice" },
-      { from: "Nádraží Vršovice", to: "Výtoň" },
+      { from: "Praha-Radotín", to: "Praha-Smíchov" },
+      { from: "Smíchovské nádraží", to: "Anděl" },
     ],
   },
   {
     id: "home",
     name: "Home",
     legs: [
-      { from: "Výtoň", to: "Nádraží Vršovice" },
-      { from: "Praha-Vršovice", to: "Praha-Uhříněves" },
+      { from: "Anděl", to: "Smíchovské nádraží" },
+      { from: "Praha-Smíchov", to: "Praha-Radotín" },
     ],
   },
 ];

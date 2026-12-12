@@ -12,41 +12,41 @@ test("normalizeVehicles reads GeoJSON [lon, lat] and maps route type names", () 
   const v = normalizeVehicles({
     type: "FeatureCollection",
     features: [
-      feature("t1", "7", "tram", 50.07, 14.43),
-      feature("s1", "S9", "train", 50.05, 14.5),
+      feature("t1", "1", "tram", 50.09, 14.33),
+      feature("s1", "S1", "train", 50.07, 14.4),
       { type: "Feature", geometry: { type: "Point", coordinates: [] }, properties: {} },
     ],
   });
   assert.equal(v.length, 2);
-  assert.deepEqual([v[0].lat, v[0].lon, v[0].routeType], [50.07, 14.43, 0]);
+  assert.deepEqual([v[0].lat, v[0].lon, v[0].routeType], [50.09, 14.33, 0]);
   assert.equal(v[1].routeType, 2);
   assert.equal(normalizeVehicles(null).length, 0);
 });
 
 test("boundingBox is top-left then bottom-right, padded", () => {
-  const box = boundingBox([{ lat: 50.0, lon: 14.4 }, { lat: 50.1, lon: 14.6 }], 1000).split(",").map(Number);
+  const box = boundingBox([{ lat: 50.02, lon: 14.3 }, { lat: 50.12, lon: 14.5 }], 1000).split(",").map(Number);
   const [top, left, bottom, right] = box;
-  assert.ok(top > 50.1 && bottom < 50.0 && left < 14.4 && right > 14.6);
-  assert.ok(Math.abs(top - 50.1 - 1000 / 111_320) < 1e-4);
+  assert.ok(top > 50.12 && bottom < 50.02 && left < 14.3 && right > 14.5);
+  assert.ok(Math.abs(top - 50.12 - 1000 / 111_320) < 1e-4);
   assert.equal(boundingBox([]), null);
 });
 
 test("vehicles on shown rides are 'mine', with distance to the boarding stop", () => {
-  const stop = { id: "U463Z1P", lat: 50.066113, lon: 14.447584 };
+  const stop = { id: "T2A", lat: 50.086113, lon: 14.347584 };
   const ride = (tripId, route) => ({
     type: "ride",
-    dep: { tripId, route, headsign: "Kotlářka", stopId: "U463Z1P", time: 1, delaySec: 60 },
+    dep: { tripId, route, headsign: "Kotlářka", stopId: "T2A", time: 1, delaySec: 60 },
     arr: {},
   });
   const itineraries = [
-    { steps: [{ type: "walk" }, ride("t1", "7")] },
-    { steps: [{ type: "walk" }, ride("t2", "7")] },
+    { steps: [{ type: "walk" }, ride("t1", "1")] },
+    { steps: [{ type: "walk" }, ride("t2", "1")] },
   ];
   const trips = tripsOfInterest(itineraries, new Map([[stop.id, stop]]));
   assert.equal(trips.get("t2").rank, 1);
 
   const vehicles = normalizeVehicles({
-    features: [feature("t2", "7", "tram", 50.0661, 14.4609), feature("t1", "7", "tram", 50.0661, 14.4476), feature("other", "7", "tram", 50.08, 14.4)],
+    features: [feature("t2", "1", "tram", 50.0861, 14.3609), feature("t1", "1", "tram", 50.0861, 14.3476), feature("other", "1", "tram", 50.1, 14.3)],
   });
   const { mine, others } = classifyVehicles(vehicles, trips);
   assert.deepEqual(mine.map((v) => v.tripId), ["t1", "t2"]); // sorted by card order
@@ -77,23 +77,23 @@ test("normalizeVehicleDetail: upcoming stops, descriptor, split shape", () => {
   const now = Date.parse("2026-12-11T14:00:00Z");
   const stop = (name, seq, t, rt, lon) => ({
     type: "Feature",
-    geometry: { type: "Point", coordinates: [lon, 50.06] },
+    geometry: { type: "Point", coordinates: [lon, 50.08] },
     properties: { stop_name: name, stop_sequence: seq, arrival_time: t, realtime_arrival_time: rt, shape_dist_traveled: seq },
   });
-  const pt = (lon, d) => ({ type: "Feature", geometry: { type: "Point", coordinates: [lon, 50.06] }, properties: { shape_dist_traveled: d } });
+  const pt = (lon, d) => ({ type: "Feature", geometry: { type: "Point", coordinates: [lon, 50.08] }, properties: { shape_dist_traveled: d } });
   const d = normalizeVehicleDetail(
     {
-      route_short_name: "7",
+      route_short_name: "1",
       trip_headsign: "Kotlářka",
       route_type: "tram",
-      geometry: { type: "Point", coordinates: [14.45, 50.06] },
+      geometry: { type: "Point", coordinates: [14.35, 50.08] },
       delay: 120,
       last_stop_sequence: 2,
       shape_dist_traveled: 2.5,
       origin_timestamp: "2026-12-11T13:59:40Z",
       vehicle_descriptor: { vehicle_type: "Škoda 15T", operator: "DPP", vehicle_registration_number: "9301", is_air_conditioned: true },
-      stop_times: { features: [stop("A", 1, "14:50:00", null, 14.5), stop("B", 2, "14:55:00", "14:57:00", 14.48), stop("C", 3, "15:00:00", "15:02:00", 14.46), stop("D", 4, "15:03:00", null, 14.44)] },
-      shapes: { features: [pt(14.5, 1), pt(14.48, 2), pt(14.46, 3), pt(14.44, 4)] },
+      stop_times: { features: [stop("A", 1, "14:50:00", null, 14.4), stop("B", 2, "14:55:00", "14:57:00", 14.38), stop("C", 3, "15:00:00", "15:02:00", 14.36), stop("D", 4, "15:03:00", null, 14.34)] },
+      shapes: { features: [pt(14.4, 1), pt(14.38, 2), pt(14.36, 3), pt(14.34, 4)] },
     },
     now,
   );
@@ -113,51 +113,51 @@ import { vehicleProgress, departedTrips, bearingTo } from "../js/vehicles.js";
 import { normalizeBoard, planJourney, mergeStops } from "../js/planner.js";
 
 test("vehicleProgress uses heading: towards the stop = approaching, away = departed", () => {
-  const stop = { lat: 50.0335, lon: 14.5917 }; // Praha-Uhříněves
-  const east = { lat: 50.0335, lon: 14.6817 }; // ~6.4 km east (towards Říčany)
+  const stop = { lat: 50.0535, lon: 14.4917 }; // Okraj
+  const east = { lat: 50.0535, lon: 14.5817 }; // ~6.4 km east
   assert.ok(Math.abs(bearingTo(east, stop) - 270) < 1);
   assert.equal(vehicleProgress({ ...east, bearing: 270 }, stop), "approaching");
   assert.equal(vehicleProgress({ ...east, bearing: 90 }, stop), "departed");
   assert.equal(vehicleProgress({ ...east, bearing: null }, stop), "unknown");
-  assert.equal(vehicleProgress({ lat: 50.0340, lon: 14.5920, bearing: 90 }, stop), "at-stop");
+  assert.equal(vehicleProgress({ lat: 50.054, lon: 14.492, bearing: 90 }, stop), "at-stop");
 });
 
 test("a ride whose vehicle has left is dropped and the journey re-chains", () => {
   const T0 = Date.parse("2026-12-11T14:07:00Z");
   const at = (m) => new Date(T0 + m * 60_000).toISOString();
   const stops = [
-    { stop_id: "U461Z301", stop_name: "Praha-Uhříněves", stop_lat: 50.0335, stop_lon: 14.5917 },
-    { stop_id: "U463Z301", stop_name: "Praha-Vršovice", stop_lat: 50.0645, stop_lon: 14.4477 },
+    { stop_id: "T1", stop_name: "Okraj", stop_lat: 50.0535, stop_lon: 14.4917 },
+    { stop_id: "T2", stop_name: "Město", stop_lat: 50.0845, stop_lon: 14.3477 },
   ];
   const d = (trip, stop, m) => ({
     departure_timestamp: { scheduled: at(m), predicted: at(m) },
     arrival_timestamp: { scheduled: at(m), predicted: at(m) },
     delay: { is_available: true, seconds: 0 },
-    route: { short_name: "S9", type: 2 },
+    route: { short_name: "S1", type: 2 },
     stop: { id: stop },
-    trip: { id: trip, headsign: "Milovice" },
+    trip: { id: trip, headsign: "Město" },
   });
-  const departures = normalizeBoard({ stops, departures: [d("gone", "U461Z301", 0), d("next", "U461Z301", 30)] }, "departures");
-  const arrivals = normalizeBoard({ stops, departures: [d("gone", "U463Z301", 13), d("next", "U463Z301", 43)] }, "arrivals");
-  // The 'gone' train is 3 km past Uhříněves, heading west towards Prague.
-  const vehicles = [{ tripId: "gone", lat: 50.04, lon: 14.55, bearing: 280 }];
+  const departures = normalizeBoard({ stops, departures: [d("gone", "T1", 0), d("next", "T1", 30)] }, "departures");
+  const arrivals = normalizeBoard({ stops, departures: [d("gone", "T2", 13), d("next", "T2", 43)] }, "arrivals");
+  // The 'gone' train is 3 km past Okraj, heading west towards the city.
+  const vehicles = [{ tripId: "gone", lat: 50.06, lon: 14.45, bearing: 280 }];
   const gone = departedTrips(vehicles, departures, mergeStops(departures, arrivals), T0);
   assert.deepEqual([...gone], ["gone"]);
-  const journey = { id: "w", name: "W", legs: [{ from: "Praha-Uhříněves", to: "Praha-Vršovice" }] };
+  const journey = { id: "w", name: "W", legs: [{ from: "Okraj", to: "Město" }] };
   const { itineraries } = planJourney({ journey, now: T0, departures, arrivals, graceMs: 60_000, excludeTrips: gone });
   assert.deepEqual(itineraries.map((i) => i.steps[1].dep.tripId), ["next"]);
 });
 
 test("live-data cases: vehicles on their previous run are never 'departed'", () => {
-  const stop = { lat: 50.0677, lon: 14.415 }; // Výtoň B
-  // Seen live: tram 7 for a Výtoň departure 18 min ahead, 4 km away, heading away.
-  const prevRun = { lat: 50.07, lon: 14.47, bearing: 90, state: "before_track_delayed" };
+  const stop = { lat: 50.0877, lon: 14.315 }; // Centrum B
+  // Seen live: a tram for a Centrum departure 18 min ahead, 4 km away, heading away.
+  const prevRun = { lat: 50.09, lon: 14.37, bearing: 90, state: "before_track_delayed" };
   assert.equal(vehicleProgress(prevRun, stop), "not-started");
 
   const T0 = Date.parse("2026-12-11T14:00:00Z");
   const entry = (tripId, mins) => ({ tripId, stopId: "S", time: T0 + mins * 60_000 });
   const stops = new Map([["S", { id: "S", ...stop }]]);
-  const away = { lat: 50.07, lon: 14.47, bearing: 90, state: "on_track" };
+  const away = { lat: 50.09, lon: 14.37, bearing: 90, state: "on_track" };
   const deps = { entries: [entry("soon", 1), entry("later", 38)] };
   const gone = departedTrips(
     [
@@ -174,7 +174,7 @@ test("live-data cases: vehicles on their previous run are never 'departed'", () 
 
 test("vehicle detail prefers any realtime time and merges repeated stops", () => {
   const now = Date.parse("2026-12-11T14:00:00Z");
-  const st = (name, seq, props) => ({ type: "Feature", geometry: { type: "Point", coordinates: [14.4, 50] }, properties: { stop_name: name, stop_sequence: seq, ...props } });
+  const st = (name, seq, props) => ({ type: "Feature", geometry: { type: "Point", coordinates: [14.3, 50] }, properties: { stop_name: name, stop_sequence: seq, ...props } });
   const d = normalizeVehicleDetail(
     {
       last_stop_sequence: 0,

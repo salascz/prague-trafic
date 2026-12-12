@@ -6,7 +6,7 @@ import { fetchBoards, PAGE_SIZE } from "../js/api.js";
 test("fetchBoards reads each stop page by page until a short page", async () => {
   (await import("../js/api.js")).resetPacing();
   const calls = [];
-  const sizes = { "Výtoň": [100, 100, 37], "Praha-Uhříněves": [13] };
+  const sizes = { "Anděl": [100, 100, 37], "Praha-Radotín": [13] };
   globalThis.fetch = async (url) => {
     const u = new URL(url);
     const name = u.searchParams.get("names[]");
@@ -17,11 +17,11 @@ test("fetchBoards reads each stop page by page until a short page", async () => 
     const departures = Array.from({ length: n }, (_, i) => ({ trip: { id: `${name}-${offset + i}` } }));
     return { ok: true, status: 200, json: async () => ({ stops: [{ stop_id: name }], departures, infotexts: [] }) };
   };
-  const r = await fetchBoards(["Výtoň", "Praha-Uhříněves"], "arrivals", { apiKey: "test" });
+  const r = await fetchBoards(["Anděl", "Praha-Radotín"], "arrivals", { apiKey: "test" });
   assert.equal(r.departures.length, 237 + 13);
-  assert.deepEqual(r.counts, { "Výtoň": 237, "Praha-Uhříněves": 13 });
+  assert.deepEqual(r.counts, { "Anděl": 237, "Praha-Radotín": 13 });
   assert.deepEqual(r.truncated, []);
-  assert.deepEqual(calls.sort(), ["Praha-Uhříněves@0", "Výtoň@0", "Výtoň@100", "Výtoň@200"]);
+  assert.deepEqual(calls.sort(), ["Anděl@0", "Anděl@100", "Anděl@200", "Praha-Radotín@0"]);
   assert.equal(r.requests, 4);
 });
 

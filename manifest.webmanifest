@@ -1,7 +1,7 @@
 {
   "name": "Odjezdy: Prague departures",
   "short_name": "Odjezdy",
-  "description": "Live PID departures for my commute, with walking time from where I am.",
+  "description": "Live PID departures for your journeys, with walking time from where you are.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

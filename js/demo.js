@@ -3,22 +3,22 @@
 // Stop IDs and positions are the real ones from the PID GTFS feed.
 
 const STOPS = {
-  U461Z301: { stop_name: "Praha-Uhříněves", stop_lat: 50.033501, stop_lon: 14.591714, platform_code: null },
-  U463Z301: { stop_name: "Praha-Vršovice", stop_lat: 50.064518, stop_lon: 14.44767, platform_code: null },
-  U463Z1P: { stop_name: "Nádraží Vršovice", stop_lat: 50.066113, stop_lon: 14.447584, platform_code: "A" },
-  U463Z2P: { stop_name: "Nádraží Vršovice", stop_lat: 50.065994, stop_lon: 14.448458, platform_code: "B" },
-  U878Z1P: { stop_name: "Výtoň", stop_lat: 50.068123, stop_lon: 14.415007, platform_code: "A" },
-  U878Z2P: { stop_name: "Výtoň", stop_lat: 50.067673, stop_lon: 14.414975, platform_code: "B" },
+  U456Z301: { stop_name: "Praha-Radotín", stop_lat: 49.985874, stop_lon: 14.364065, platform_code: null },
+  U458Z301: { stop_name: "Praha-Smíchov", stop_lat: 50.06131, stop_lon: 14.40813, platform_code: null },
+  U458Z1P: { stop_name: "Smíchovské nádraží", stop_lat: 50.061462, stop_lon: 14.409273, platform_code: "A" },
+  U458Z2P: { stop_name: "Smíchovské nádraží", stop_lat: 50.060932, stop_lon: 14.40922, platform_code: "B" },
+  U1040Z3P: { stop_name: "Anděl", stop_lat: 50.071712, stop_lon: 14.404213, platform_code: "C" },
+  U1040Z4P: { stop_name: "Anděl", stop_lat: 50.070976, stop_lon: 14.404552, platform_code: "D" },
 };
 
 // calls: [stopId, minutes after the trip's first listed call, train track or null]
 const LINES = [
-  { route: "S9", type: 2, headsign: "Praha hl.n.", every: 30, phase: 7, from: 120, speed: 900, calls: [["U461Z301", 0, "2"], ["U463Z301", 14, "3"]] },
-  { route: "R17", type: 2, headsign: "Praha hl.n.", every: 60, phase: 22, from: 120, speed: 1000, calls: [["U461Z301", 0, "2"], ["U463Z301", 11, "1"]] },
-  { route: "S9", type: 2, headsign: "Benešov u Prahy", every: 30, phase: 19, from: 330, speed: 700, calls: [["U463Z301", 0, "4"], ["U461Z301", 14, "1"]] },
-  { route: "R17", type: 2, headsign: "České Budějovice", every: 60, phase: 41, from: 330, speed: 800, calls: [["U463Z301", 0, "2"], ["U461Z301", 11, "1"]] },
-  { route: "7", type: 0, headsign: "Kotlářka", every: 8, phase: 3, from: 95, speed: 280, calls: [["U463Z1P", 0], ["U878Z1P", 9]] },
-  { route: "7", type: 0, headsign: "Lehovec", every: 8, phase: 5, from: 250, speed: 280, calls: [["U878Z2P", 0], ["U463Z2P", 9]] },
+  { route: "S7", type: 2, headsign: "Praha hl.n.", every: 30, phase: 20, from: 225, speed: 900, calls: [["U456Z301", 0, "1"], ["U458Z301", 10, "5"]] },
+  { route: "S7", type: 2, headsign: "Beroun", every: 30, phase: 24, from: 45, speed: 700, calls: [["U458Z301", 0, "6"], ["U456Z301", 9, "5"]] },
+  { route: "12", type: 0, headsign: "Lehovec", every: 8, phase: 2, from: 200, speed: 280, calls: [["U458Z1P", 0], ["U1040Z3P", 4]] },
+  { route: "20", type: 0, headsign: "Dědina", every: 8, phase: 6, from: 200, speed: 280, calls: [["U458Z1P", 0], ["U1040Z3P", 4]] },
+  { route: "12", type: 0, headsign: "Sídliště Barrandov", every: 8, phase: 4, from: 10, speed: 280, calls: [["U1040Z4P", 0], ["U458Z2P", 4]] },
+  { route: "20", type: 0, headsign: "Sídliště Modřany", every: 8, phase: 0, from: 10, speed: 280, calls: [["U1040Z4P", 0], ["U458Z2P", 4]] },
 ];
 
 function delayFor(seed) {

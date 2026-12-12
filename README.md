@@ -1,21 +1,25 @@
-# Odjezdy: live Prague departures for my commute
+# Odjezdy: live Prague departures for your journeys
 
 A small web app (PWA) for the iPhone home screen. Open it, and it shows when you have to leave to catch the next connection on your journey, using live PID data and walking time from where you are.
 
-Example: getting off the train at Praha-Vršovice, it shows "Leave in 2:40 · walk 3 min to Nádraží Vršovice A · tram 7 at 8:09 (+1) → Výtoň 8:20", plus a map.
+Example: getting off the train at Praha-Smíchov, it shows "Leave in 2:40 · walk 2 min to Smíchovské nádraží A · tram 12 at 8:09 (+1) → Anděl 8:13", plus a map.
 
 ## How it works
 
-- **Journeys** are lists of ride legs given by PID stop names, for example *Praha-Uhříněves → Praha-Vršovice* (train), then *Nádraží Vršovice → Výtoň* (tram).
-- **Direction is worked out from the data.** For each leg the app loads departures at the boarding stop and arrivals at the destination ([Golemio PID API](https://api.golemio.cz/pid/docs/openapi/)), and keeps only trips that appear in both. So trains towards Benešov, or tram 7 towards Lehovec, never show up on the way to work, and every ride comes with its arrival time.
+- **Journeys** are lists of ride legs given by PID stop names, for example *Praha-Radotín → Praha-Smíchov* (train), then *Smíchovské nádraží → Anděl* (tram or metro). The app starts with this example pair ("To work" and "Home"); replace it with your own in Settings → Journeys. Your journeys are stored only on your phone.
+- **Direction is worked out from the data.** For each leg the app loads departures at the boarding stop and arrivals at the destination ([Golemio PID API](https://api.golemio.cz/pid/docs/openapi/)), and keeps only trips that appear in both. So trains towards Beroun, or trams towards Barrandov, never show up on the way to work, and every ride comes with its arrival time.
 - **Legs are chained**: after the train arrives, the app adds the walk to the next platform (from stop positions) and picks the first tram you can still catch.
 - **Walking time from your location**: straight-line distance to the boarding platform × 1.3 (streets are not straight), at 4.8 km/h. Both values are adjustable in Settings.
-- **Where you are in the journey**: the app starts the journey at the leg whose boarding stop is nearest to you, and picks the journey the same way (near Výtoň → *Home*, near Uhříněves → *To work*; at Vršovice, where both change, it keeps the last one used). Tap a "Start at" chip to choose a leg by hand; tap it again to go back to automatic.
+- **Where you are in the journey**: the app starts the journey at the leg whose boarding stop is nearest to you, and picks the journey the same way (near Anděl → *Home*, near Radotín → *To work*; at Smíchov, where both change, it keeps the last one used). Tap a "Start at" chip to choose a leg by hand; tap it again to go back to automatic.
 - **One connection at a time**: the first one you can still catch, as a timeline (walk → ride → transfer → ride). Use *Earlier* / *Next* or the departure chips to see others.
 - **Live vehicles**: your train or tram shows "Live · 2.3 km away" on the card (or "running late" when it cannot make its time). Tap it, or any vehicle on the map, for details: model, fleet number, low-floor, air-conditioning, USB, delay, how fresh the position is, next stops with live times, and its route on the map.
 - **Going for an earlier one**: *Earlier* also shows up to two connections you would normally just miss ("Only if it's late"), with the live position so you can judge. After a transfer, **Change** lets you pick another tram or train, including one you would have to hurry for ("1 min short"); the rest of the journey re-chains from it.
 - **Rides that already left are dropped**: if the vehicle is heading away from your stop within 3 minutes of its departure, the app moves on to the next connection, even if the departure board still lists it. (Further ahead, a vehicle heading away is usually still finishing its previous run; those show as "on its previous run".)
 - Data refreshes every 20 s while the app is open, and the countdown ticks every second. Light and dark themes follow the phone's setting.
+
+## Tasks
+
+Open tasks and ideas are in [TODO.md](TODO.md).
 
 ## Use it on the iPhone
 
@@ -29,7 +33,7 @@ Without a key, the app shows made-up demo data, and so does any address with `?d
 ### Location in a web app: what works and what doesn't
 
 - Works: your position while the app is open, live walking times, choosing the journey and leg by where you are, and the map.
-- Doesn't work: anything in the background, such as a notification when you arrive at Vršovice, a home-screen widget, or a lock-screen countdown. Those need a native iOS app, which is a possible next step. The planner logic in `js/planner.js` would carry over.
+- Doesn't work: anything in the background, such as a notification when you arrive at the transfer station, a home-screen widget, or a lock-screen countdown. Those need a native iOS app, which is a possible next step. The planner logic in `js/planner.js` would carry over.
 
 ## Language
 
@@ -66,7 +70,7 @@ python3 tools/make-stops.py stops.txt   # rebuild data/stops.json from PID_GTFS.
 The API returns at most 100 entries per request, so boards are read page by page (`offset`).
 
 Requests are kept low, because each key has a rate limit (not published) and Golemio's terms forbid loading an account needlessly:
-- Only the journey on screen is loaded, every 30 s, while the app is visible: about 6 requests for "To work", at most 3 at a time. Switching tabs reuses data younger than 30 s.
+- Only the journey on screen is loaded, every 30 s, while the app is visible: one request per stop, plus one per extra page at busy stops (about 4–8 for a two-leg journey), at most 3 at a time. Switching tabs reuses data younger than 30 s.
 - Returning to the app, saving Settings or tapping *Live* refreshes only if the data is old (the button: older than 10 s).
 - After a 429 answer every request is held for 1 minute (2, 4 … up to 10 on repeats, or longer if the server says so), with a countdown on screen. It resumes on its own, so there's no need to reload.
 
