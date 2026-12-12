@@ -2,7 +2,7 @@
 // Departure data (api.golemio.cz) and map tiles always go to the network.
 // Bump VERSION on every release so phones pick up the new files.
 
-const VERSION = "v6";
+const VERSION = "v7";
 const CACHE = `odjezdy-${VERSION}`;
 const SHELL = [
   "./",

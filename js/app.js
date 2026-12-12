@@ -1,6 +1,6 @@
 // UI: wires location, data refresh and rendering together.
 
-import { fetchBoards, fetchVehicles, fetchVehicleDetail, ApiError } from "./api.js";
+import { fetchBoards, fetchVehicles, fetchVehicleDetail, ApiError, rateLimitedUntil } from "./api.js";
 import { demoBoard, demoVehicles, demoVehicleDetail } from "./demo.js";
 import {
   normalizeBoard,
@@ -27,6 +27,8 @@ import {
   loadLastJourney,
   saveLastJourney,
   DEFAULT_JOURNEYS,
+  loadStopCoords,
+  saveStopCoords,
 } from "./config.js";
 import { showMap, mapReady, updateMap, updateVehicles, showVehicleRoute, clearVehicleRoute, panTo } from "./map.js";
 import { icon } from "./icons.js";
@@ -52,6 +54,10 @@ const VEHICLE_SEARCH_METERS = 45_000;
 const VEHICLE_NEARBY_METERS = 6_000;
 // Connections you would normally just miss, offered under "Earlier" in case they run late.
 const MISSED_CONNECTIONS = 2;
+// Departure predictions change about every 30 s; refreshing more often only costs requests.
+const REFRESH_MS = 30_000;
+// The refresh button does nothing if data is younger than this.
+const MANUAL_MIN_MS = 10_000;
 // Rough average speeds (m/min) to spot a vehicle that cannot make its departure time.
 const SPEED_M_PER_MIN = { 0: 300, 1: 600, 2: 1000, 3: 350 };
 
@@ -63,7 +69,9 @@ const state = {
   autoChosen: false,
   position: null,
   locationError: null,
-  boards: null,
+  boards: null, // boards of the journey on screen
+  boardCache: new Map(), // journey id -> boards, so switching tabs needn't refetch
+  stopCoords: loadStopCoords(),
   error: null,
   loading: false,
   retryAt: 0,
@@ -131,24 +139,68 @@ const lineStyle = (type, route) => {
 
 // ---------- data ----------
 
-function allNames() {
-  const from = new Set();
-  const to = new Set();
-  for (const j of state.journeys) {
-    const n = boardNames(j);
-    n.from.forEach((x) => from.add(x));
-    n.to.forEach((x) => to.add(x));
-  }
-  return { from: [...from], to: [...to] };
+let inflight = null;
+
+// Stops of all journeys by name, from the remembered positions and the boards on
+// screen: enough to tell which journey you are nearest to without loading them all.
+function knownStops() {
+  const all = new Map(Object.entries(state.stopCoords).map(([name, [lat, lon]]) => [`name:${name}`, { id: `name:${name}`, name, lat, lon }]));
+  for (const [id, s] of stops()) all.set(id, s);
+  return all;
 }
 
-let inflight = null;
+function rememberStops(boardStops) {
+  const sums = new Map();
+  for (const s of boardStops.values()) {
+    if (s.lat == null) continue;
+    const t = sums.get(s.name) ?? [0, 0, 0];
+    sums.set(s.name, [t[0] + s.lat, t[1] + s.lon, t[2] + 1]);
+  }
+  let changed = false;
+  for (const [name, [lat, lon, n]] of sums) {
+    const value = [Math.round((lat / n) * 1e5) / 1e5, Math.round((lon / n) * 1e5) / 1e5];
+    if (String(state.stopCoords[name]) !== String(value)) {
+      state.stopCoords[name] = value;
+      changed = true;
+    }
+  }
+  if (changed) saveStopCoords(state.stopCoords);
+}
+
+/** Show a journey: its cached boards at once, fresh ones if those are old. */
+function showJourney(id) {
+  state.journeyId = id;
+  state.pinnedLeg = null;
+  state.selectedTrip = null;
+  state.pins = null;
+  state.altOpen = null;
+  state.boards = state.boardCache.get(id) ?? null;
+  state.vehicles = null;
+  saveLastJourney(id);
+  render();
+  requestRefresh();
+}
+
+/**
+ * Refresh unless that would be wasteful or unwelcome: never while the API asked us
+ * to wait, not when the data is fresh, and a manual refresh at most every 10 s.
+ */
+function requestRefresh({ manual = false } = {}) {
+  if (state.loading || rateLimitedUntil()) return false;
+  const age = state.boards ? Date.now() - state.boards.fetchedAt : Infinity;
+  if (manual ? age < MANUAL_MIN_MS : age < REFRESH_MS && !state.retryAt) return false;
+  if (!manual && state.retryAt && Date.now() < state.retryAt) return false;
+  refresh();
+  return true;
+}
 
 async function refresh() {
   if (state.loading) return;
+  autoSelectJourney();
   state.loading = true;
   render();
-  const { from, to } = allNames();
+  const id = state.journeyId;
+  const { from, to } = boardNames(journey());
   const now = Date.now();
   try {
     let depRaw;
@@ -172,7 +224,7 @@ async function refresh() {
     const infotexts = [...(depRaw.infotexts ?? []), ...(arrRaw.infotexts ?? [])]
       .map((t) => t.text_en || t.text)
       .filter((t) => t && !seen.has(t) && seen.add(t));
-    state.boards = {
+    const boards = {
       departures,
       arrivals,
       infotexts,
@@ -181,15 +233,27 @@ async function refresh() {
       unknownNames: [...from, ...to].filter((n) => !known.has(n)),
       truncated: [...new Set([...(depRaw.truncated ?? []), ...(arrRaw.truncated ?? [])])],
     };
+    state.boardCache.set(id, boards);
+    if (!boards.demo) rememberStops(mergeStops(departures, arrivals));
+    if (state.journeyId === id) state.boards = boards;
     state.error = null;
     state.retryAt = 0;
+    // On first use, positions of other journeys' stops may only be known now.
+    const before = state.journeyId;
     autoSelectJourney();
+    if (state.journeyId !== before) setTimeout(() => requestRefresh(), 0);
   } catch (e) {
     if (e.name === "AbortError") return;
-    state.error = e instanceof ApiError ? e.message : `Unexpected error: ${e.message}`;
-    // Back off on errors; longer when rate-limited or the key is wrong.
-    const wait = e.status === 429 ? 120 : e.status === 401 || e.status === 403 ? 600 : 30;
-    state.retryAt = Date.now() + wait * 1000;
+    if (e.status === 429) {
+      // The API asked us to slow down: api.js holds every request until then.
+      state.error = null;
+      state.retryAt = rateLimitedUntil();
+    } else {
+      state.error = e instanceof ApiError ? e.message : `Unexpected error: ${e.message}`;
+      // Back off on errors; longer when the key is wrong.
+      const wait = e.status === 401 || e.status === 403 ? 600 : 30;
+      state.retryAt = Date.now() + wait * 1000;
+    }
   } finally {
     state.loading = false;
     render();
@@ -225,25 +289,27 @@ async function refreshVehicles() {
     state.vehicles = { list, fetchedAt: Date.now() };
   } catch (e) {
     if (e.name === "AbortError") return;
+    // Rate-limited: keep showing the last positions.
+    if (e.status === 429 && state.vehicles) return;
     state.vehicles = { list: [], fetchedAt: Date.now(), error: e.message };
   }
   render();
 }
 
 function dueForRefresh() {
-  if (document.hidden || state.loading) return false;
+  if (document.hidden || state.loading || rateLimitedUntil()) return false;
   const now = Date.now();
   if (state.retryAt) return now >= state.retryAt;
-  return !state.boards || now - state.boards.fetchedAt >= state.settings.refreshSeconds * 1000;
+  return !state.boards || now - state.boards.fetchedAt >= REFRESH_MS;
 }
 
 // ---------- journey, leg and plan ----------
 
 function autoSelectJourney() {
-  if (state.autoChosen || !state.boards) return;
+  if (state.autoChosen) return;
   const pos = usablePosition();
   if (!pos) return;
-  const all = stops();
+  const all = knownStops();
   const ranked = state.journeys
     .map((j) => ({ j, near: detectStartLeg(j, pos, all) }))
     .filter((r) => r.near)
@@ -256,6 +322,8 @@ function autoSelectJourney() {
     state.journeyId = best.j.id;
     state.pinnedLeg = null;
     state.selectedTrip = null;
+    state.boards = state.boardCache.get(best.j.id) ?? null;
+    state.vehicles = null;
   }
 }
 
@@ -304,8 +372,10 @@ function startLocation() {
     (p) => {
       state.position = { lat: p.coords.latitude, lon: p.coords.longitude, accuracy: p.coords.accuracy, at: p.timestamp };
       state.locationError = null;
+      const before = state.journeyId;
       autoSelectJourney();
       render();
+      if (state.journeyId !== before) requestRefresh();
     },
     (err) => {
       state.locationError = err.code === err.PERMISSION_DENIED ? "Location not allowed" : "Location unavailable";
@@ -352,6 +422,7 @@ function renderStatus(start) {
 
   let live;
   if (state.loading && !state.boards) live = `<span class="dot"></span><span>Loading</span>`;
+  else if (rateLimitedUntil()) live = `<span class="dot off"></span><span>Paused</span>`;
   else if (state.error) live = `<span class="dot off"></span><span>Offline</span>`;
   else if (state.boards?.demo) live = `<span class="dot demo"></span><span>Demo</span>`;
   else if (state.boards) live = `<span class="dot live"></span><span>Live · <span data-age></span></span>`;
@@ -362,6 +433,13 @@ function renderStatus(start) {
 function renderNotices() {
   const items = [];
   if (state.error) items.push(["error", "circle-alert", esc(state.error)]);
+  const waitUntil = rateLimitedUntil();
+  if (waitUntil)
+    items.push([
+      "error",
+      "clock",
+      `The PID service asked the app to slow down. Trying again in <b data-retry>${fmtCountdown(waitUntil - Date.now())}</b>, no need to reload.`,
+    ]);
   const unknown = [...new Set(state.boards?.unknownNames ?? [])];
   if (unknown.length && state.boards.demo)
     items.push(["info", "info", `Demo data only covers the default journeys, not ${unknown.map(esc).join(", ")}.`]);
@@ -705,7 +783,7 @@ async function loadSheet(vehicleId, { quiet = false } = {}) {
     showVehicleRoute(detail);
   } catch (e) {
     if (state.sheet?.vehicleId !== vehicleId) return;
-    state.sheet = { ...state.sheet, loading: false, error: e.message };
+    state.sheet = { ...state.sheet, loading: false, error: e.status === 429 ? "Too many requests right now. Try again in a minute." : e.message };
   }
   render();
 }
@@ -758,6 +836,8 @@ function tick() {
   }
   const age = document.querySelector("[data-age]");
   if (age && state.boards) age.textContent = fmtAgo(now - state.boards.fetchedAt);
+  const retry = document.querySelector("[data-retry]");
+  if (retry) retry.textContent = fmtCountdown(rateLimitedUntil() - now);
   const posAge = document.querySelector("[data-pos-age]");
   if (posAge && state.sheet?.detail?.updatedAt) posAge.textContent = fmtAgo(now - state.sheet.detail.updatedAt);
 }
@@ -813,6 +893,14 @@ function saveSettingsFromForm() {
   saveSettings(state.settings);
   saveJourneys(journeys);
   state.journeys = journeys;
+  // Positions of new stops from the stop list, so the nearest journey can be picked at once.
+  for (const j of journeys)
+    for (const leg of j.legs)
+      for (const name of [leg.from].flat()) {
+        const s = editor.stopsLoaded() && !state.stopCoords[name] ? editor.stops().find((x) => x.name === name) : null;
+        if (s) state.stopCoords[name] = [s.lat, s.lon];
+      }
+  saveStopCoords(state.stopCoords);
   if (!journeys.some((j) => j.id === state.journeyId)) state.journeyId = journeys[0].id;
 
   if (state.settings.useLocation) startLocation();
@@ -823,9 +911,10 @@ function saveSettingsFromForm() {
   $("settings").close();
   if (prevKey !== state.settings.apiKey || prevJourneys !== JSON.stringify(journeys)) {
     state.boards = null;
+    state.boardCache.clear();
     state.vehicles = null;
-    state.retryAt = 0;
-    refresh();
+    if (!rateLimitedUntil()) state.retryAt = 0;
+    requestRefresh();
   }
   render();
 }
@@ -845,14 +934,7 @@ function toggleMap(open = !state.mapOpen) {
 $("journeys").addEventListener("click", (e) => {
   const id = e.target.closest("[data-id]")?.dataset.id;
   if (!id || id === state.journeyId) return;
-  state.journeyId = id;
-  state.pinnedLeg = null;
-  state.selectedTrip = null;
-  state.pins = null;
-  state.altOpen = null;
-  saveLastJourney(id);
-  render();
-  refreshVehicles();
+  showJourney(id);
 });
 
 $("legs").addEventListener("click", (e) => {
@@ -905,8 +987,8 @@ $("trip").addEventListener("click", (e) => {
 
 $("status").addEventListener("click", (e) => {
   if (!e.target.closest("#refresh")) return;
-  state.retryAt = 0;
-  refresh();
+  if (!rateLimitedUntil()) state.retryAt = 0;
+  requestRefresh({ manual: true });
 });
 
 $("vehicle-sheet").addEventListener("click", (e) => {
@@ -957,8 +1039,8 @@ document.addEventListener("visibilitychange", () => {
   }
   state.hiddenAt = null;
   startLocation();
-  state.retryAt = 0;
-  refresh();
+  // Only if the data is old: switching apps back and forth costs no requests.
+  requestRefresh();
 });
 
 // One timer: per-second countdown, and refresh when due. A full render every 5 s

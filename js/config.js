@@ -31,7 +31,6 @@ export const DEFAULT_SETTINGS = {
   apiKey: "",
   useLocation: true,
   walking: { ...DEFAULT_WALKING },
-  refreshSeconds: 20,
 };
 
 const KEYS = { journeys: "pt.journeys", settings: "pt.settings", lastJourney: "pt.lastJourney" };
@@ -77,3 +76,17 @@ export function saveSettings(settings) {
 
 export const loadLastJourney = () => localStorage.getItem(KEYS.lastJourney);
 export const saveLastJourney = (id) => localStorage.setItem(KEYS.lastJourney, id);
+
+// Positions of stops seen in departure boards, by stop name: [lat, lon].
+// Lets the app pick the journey you are nearest to before loading its boards.
+export function loadStopCoords() {
+  try {
+    return JSON.parse(localStorage.getItem("pt.stopCoords")) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveStopCoords(coords) {
+  localStorage.setItem("pt.stopCoords", JSON.stringify(coords));
+}

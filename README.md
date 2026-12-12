@@ -59,7 +59,12 @@ python3 tools/make-icons.py     # redraw the icons
 python3 tools/make-stops.py stops.txt   # rebuild data/stops.json from PID_GTFS.zip
 ```
 
-The API returns at most 100 entries per request, so boards are read page by page (`offset`); a refresh takes about 10 requests.
+The API returns at most 100 entries per request, so boards are read page by page (`offset`).
+
+Requests are kept low, because each key has a rate limit (not published) and Golemio's terms forbid loading an account needlessly:
+- Only the journey on screen is loaded, every 30 s, while the app is visible: about 6 requests for "To work", at most 3 at a time. Switching tabs reuses data younger than 30 s.
+- Returning to the app, saving Settings or tapping *Live* refreshes only if the data is old (the button: older than 10 s).
+- After a 429 answer every request is held for 1 minute (2, 4 … up to 10 on repeats, or longer if the server says so), with a countdown on screen. It resumes on its own, so there's no need to reload.
 
 The live tools read the key from `GOLEMIO_API_KEY` or `~/.config/prague-trafic/golemio.key`. Never commit a key.
 
