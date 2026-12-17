@@ -7,6 +7,8 @@ import {
   mergeStops,
   planJourney,
   detectStartLeg,
+  pickJourney,
+  hasArrived,
   nearestStop,
   boardNames,
   validateJourneys,
@@ -26,6 +28,8 @@ import {
   saveSettings,
   loadLastJourney,
   saveLastJourney,
+  loadTrip,
+  saveTrip,
   DEFAULT_JOURNEYS,
   loadStopCoords,
   saveStopCoords,
@@ -43,9 +47,6 @@ const FORCE_DEMO = new URLSearchParams(location.search).has("demo");
 
 // A start leg is picked automatically only if its stop is this close (metres).
 const AUTO_LEG_MAX_M = 2500;
-// Journeys whose nearest stops are within this many metres of each other tie:
-// keep the last one used (for example at a transfer stop that both journeys use).
-const JOURNEY_TIE_M = 300;
 // After this long in the background, the app re-picks journey and leg on return.
 const NEW_SESSION_MS = 5 * 60_000;
 const STALE_MS = 2 * 60_000;
@@ -119,6 +120,11 @@ const esc = (s) =>
 
 const clock = new Intl.DateTimeFormat("cs-CZ", { hour: "numeric", minute: "2-digit", timeZone: "Europe/Prague" });
 const fmtTime = (ms) => clock.format(new Date(ms));
+/** Minutes after midnight in Prague. */
+const clockMinutes = (ms) => {
+  const part = Object.fromEntries(clock.formatToParts(new Date(ms)).map((p) => [p.type, Number(p.value)]));
+  return part.hour * 60 + part.minute;
+};
 
 function fmtCountdown(ms) {
   const s = Math.max(0, Math.round(ms / 1000));
@@ -190,6 +196,10 @@ function showJourney(id) {
   state.boards = state.boardCache.get(id) ?? null;
   state.vehicles = null;
   saveLastJourney(id);
+  // A journey you choose is the trip in progress, unless you are already at its end
+  // (then you are only looking at it).
+  const pos = usablePosition();
+  if (!pos || !hasArrived(journey(), pos, knownStops())) saveTrip({ id, at: Date.now() });
   render();
   requestRefresh();
 }
@@ -322,20 +332,25 @@ function autoSelectJourney() {
   if (state.autoChosen) return;
   const pos = usablePosition();
   if (!pos) return;
-  const all = knownStops();
-  const ranked = state.journeys
-    .map((j) => ({ j, near: detectStartLeg(j, pos, all) }))
-    .filter((r) => r.near)
-    .sort((a, b) => a.near.meters - b.near.meters);
-  if (!ranked.length) return;
+  const now = Date.now();
+  const pick = pickJourney({
+    journeys: state.journeys,
+    position: pos,
+    stops: knownStops(),
+    now,
+    minutes: clockMinutes(now),
+    currentId: state.journeyId,
+    trip: loadTrip(),
+  });
+  if (!pick) return;
   state.autoChosen = true;
-  const [best, second] = ranked;
-  if (second && second.near.meters - best.near.meters < JOURNEY_TIE_M) return;
-  if (best.j.id !== state.journeyId) {
-    state.journeyId = best.j.id;
+  if (pick.remember) saveTrip({ id: pick.id, at: now });
+  saveLastJourney(pick.id);
+  if (pick.id !== state.journeyId) {
+    state.journeyId = pick.id;
     state.pinnedLeg = null;
     state.selectedTrip = null;
-    state.boards = state.boardCache.get(best.j.id) ?? null;
+    state.boards = state.boardCache.get(pick.id) ?? null;
     state.vehicles = null;
   }
 }
@@ -930,7 +945,7 @@ function saveSettingsFromForm() {
   // Positions of new stops from the stop list, so the nearest journey can be picked at once.
   for (const j of journeys)
     for (const leg of j.legs)
-      for (const name of [leg.from].flat()) {
+      for (const name of [leg.from, leg.to].flat()) {
         const s = editor.stopsLoaded() && !state.stopCoords[name] ? editor.stops().find((x) => x.name === name) : null;
         if (s) state.stopCoords[name] = [s.lat, s.lon];
       }

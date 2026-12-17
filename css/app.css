@@ -349,6 +349,9 @@ input:focus, textarea:focus, select:focus { outline: 2px solid var(--accent); ou
 .je-label { font-size: 13px; color: var(--text-3); }
 .je-row .suggest, .je-row .field-note { grid-column: 2; }
 .je-lines input { padding: 6px 10px; }
+.je-hours { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
+.je-hours .je-label { flex-basis: 100%; }
+.je-hours input { flex: 1; width: auto; min-width: 0; padding: 6px 10px; }
 .je-actions { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 6px; }
 .text-btn svg, .btn svg { width: 16px; height: 16px; vertical-align: -3px; }
 .add-journey { width: 100%; margin-bottom: 4px; }

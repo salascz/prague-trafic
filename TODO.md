@@ -22,3 +22,4 @@ Format: `- [ ] T-XXX [status] title`, with `priority`, `created` and `notes` bel
 - [x] T-004 [done] Journey editor form and scrollable journey tabs (PR #4, 2026-12-11)
 - [x] T-005 [done] Fewer API requests, and a Czech/English language setting (PR #5, 2026-12-12)
 - [x] T-006 [done] Neutral example journeys instead of a personal route (2026-12-12)
+- [x] T-007 [done] Right direction at transfer stops: trip in progress and usual hours (2026-12-17)

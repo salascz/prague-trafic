@@ -5,6 +5,9 @@ import {
   rideOptions,
   planJourney,
   detectStartLeg,
+  pickJourney,
+  inHours,
+  TRIP_MAX_MS,
   mergeStops,
   boardNames,
   validateJourneys,
@@ -227,4 +230,73 @@ test("a pinned tram after the train is used even with negative spare; alternativ
   assert.deepEqual(tram.alternatives.map((a) => a.opt.dep.tripId), ["t1a", "t1b", "t1c", "t1d"]);
   // The pin does not leak into another connection.
   assert.equal(second.steps.filter((s) => s.type === "ride").every((s) => !s.pinned), true);
+});
+
+// Both ways change at Město: the train stop and the tram stop are ~180 m apart.
+const BACK = {
+  id: "home",
+  name: "Home",
+  legs: [
+    { from: "Centrum", to: "Nádraží Město" },
+    { from: "Město", to: "Okraj" },
+  ],
+};
+const AT = {
+  outer: { lat: 50.0535, lon: 14.4917 },
+  // Just off the train: the way home boards right here, the tram to work a walk away.
+  train: { lat: 50.0845, lon: 14.3477 },
+  centre: { lat: 50.0881, lon: 14.315 },
+};
+const HOURS = [
+  { ...JOURNEY, hours: { from: "04:00", to: "12:00" } },
+  { ...BACK, hours: { from: "12:00", to: "04:00" } },
+];
+const pickAt = (position, opts = {}) =>
+  pickJourney({ journeys: [JOURNEY, BACK], position, stops: mergeStops(DEPARTURES, ARRIVALS), now: T0, minutes: 8 * 60, ...opts });
+
+test("pickJourney: at the start of a journey the nearest stop decides, whatever the hours", () => {
+  assert.deepEqual(pickAt(AT.outer), { id: "to-work", remember: true });
+  assert.deepEqual(pickAt(AT.centre), { id: "home", remember: true });
+  assert.equal(pickAt(AT.outer, { journeys: HOURS, minutes: 20 * 60 }).id, "to-work");
+  assert.equal(pickAt(AT.centre, { journeys: HOURS, minutes: 8 * 60 }).id, "home");
+});
+
+test("pickJourney: where you change, the trip in progress wins", () => {
+  const trip = { id: "to-work", at: T0 - 40 * 60_000 };
+  assert.equal(pickAt(AT.train, { trip, currentId: "home" }).id, "to-work");
+  assert.equal(pickAt(AT.train, { trip: { ...trip, id: "home" }, currentId: "to-work" }).id, "home");
+  // Also against the hours, e.g. going home early.
+  assert.equal(pickAt(AT.train, { trip: { ...trip, id: "home" }, journeys: HOURS }).id, "home");
+  // Its age counts from the start, so seeing it on the way does not renew it.
+  assert.equal(pickAt(AT.train, { trip }).remember, false);
+});
+
+test("pickJourney: a trip ends on arrival, after a while, or when its journey is gone", () => {
+  const trip = { id: "to-work", at: T0 - 60 * 60_000 };
+  assert.equal(pickAt(AT.centre, { trip, currentId: "to-work" }).id, "home");
+  const old = { id: "to-work", at: T0 - TRIP_MAX_MS };
+  assert.equal(pickAt(AT.train, { trip: old, journeys: HOURS, minutes: 17 * 60 }).id, "home");
+  assert.equal(pickAt(AT.train, { trip: { ...trip, id: "deleted" }, journeys: HOURS }).id, "to-work");
+});
+
+test("pickJourney: opened first where you change, the usual hours decide", () => {
+  assert.deepEqual(pickAt(AT.train, { journeys: HOURS, currentId: "home" }), { id: "to-work", remember: true });
+  assert.equal(pickAt(AT.train, { journeys: HOURS, minutes: 17 * 60, currentId: "to-work" }).id, "home");
+  // Only the way home has hours, and it is outside them.
+  assert.equal(pickAt(AT.train, { journeys: [JOURNEY, HOURS[1]], currentId: "home" }).id, "to-work");
+});
+
+test("pickJourney: without trip or hours, a near tie keeps the current journey", () => {
+  assert.deepEqual(pickAt(AT.train, { currentId: "to-work" }), { id: "to-work", remember: false });
+  assert.equal(pickAt(AT.train).id, "home");
+  assert.equal(pickJourney({ journeys: [JOURNEY], position: AT.train, stops: new Map(), now: T0, minutes: 0 }), null);
+});
+
+test("usual hours may pass midnight and are validated", () => {
+  const night = { from: "12:00", to: "4:00" };
+  assert.deepEqual([12 * 60, 23 * 60, 3 * 60, 4 * 60, 8 * 60].map((m) => inHours(night, m)), [true, true, true, false, false]);
+  assert.equal(inHours(undefined, 0), false);
+  assert.deepEqual(validateJourneys(HOURS), []);
+  for (const hours of [{ from: "05:00", to: "" }, { from: "25:00", to: "12:00" }, { from: "05:00", to: "05:00" }])
+    assert.equal(validateJourneys([{ ...JOURNEY, hours }]).length, 1);
 });

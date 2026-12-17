@@ -8,11 +8,15 @@ import { validateJourneys } from "./planner.js";
 //   from, to         stop name (or a list of names) where you board and get off
 //   routes           optional: only these lines, e.g. ["7"]; default is any line that goes there
 //   transferMinutes  optional: fixed walk before this leg, instead of one computed from stop positions
+// Journey field:
+//   hours            optional: { from: "04:00", to: "12:00" }, when you usually make it (may pass
+//                    midnight); settles the direction when the app is opened where you change
 // An example: change it in Settings → Journeys.
 export const DEFAULT_JOURNEYS = [
   {
     id: "to-work",
     name: "To work",
+    hours: { from: "04:00", to: "12:00" },
     legs: [
       { from: "Praha-Radotín", to: "Praha-Smíchov" },
       { from: "Smíchovské nádraží", to: "Anděl" },
@@ -21,6 +25,7 @@ export const DEFAULT_JOURNEYS = [
   {
     id: "home",
     name: "Home",
+    hours: { from: "12:00", to: "04:00" },
     legs: [
       { from: "Anděl", to: "Smíchovské nádraží" },
       { from: "Praha-Smíchov", to: "Praha-Radotín" },
@@ -35,7 +40,7 @@ export const DEFAULT_SETTINGS = {
   walking: { ...DEFAULT_WALKING },
 };
 
-const KEYS = { journeys: "pt.journeys", settings: "pt.settings", lastJourney: "pt.lastJourney" };
+const KEYS = { journeys: "pt.journeys", settings: "pt.settings", lastJourney: "pt.lastJourney", trip: "pt.trip" };
 
 function read(key, fallback) {
   try {
@@ -78,6 +83,10 @@ export function saveSettings(settings) {
 
 export const loadLastJourney = () => localStorage.getItem(KEYS.lastJourney);
 export const saveLastJourney = (id) => localStorage.setItem(KEYS.lastJourney, id);
+
+// The trip in progress: { id: journey id, at: when it was last at its start or chosen }.
+export const loadTrip = () => read(KEYS.trip, null);
+export const saveTrip = (trip) => localStorage.setItem(KEYS.trip, JSON.stringify(trip));
 
 // Positions of stops seen in departure boards, by stop name: [lat, lon].
 // Lets the app pick the journey you are nearest to before loading its boards.
