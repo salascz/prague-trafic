@@ -2,7 +2,8 @@
 // so everything here is unit-tested in test/planner.test.mjs.
 //
 // A journey is a list of ride legs, each given by stop *names*:
-//   { id, name, legs: [{ from: "Praha-Radotín", to: "Praha-Smíchov", routes?: ["S7"], transferMinutes?: 3 }] }
+//   { id, name, legs: [{ from: "Praha-Radotín", to: "Praha-Smíchov", routes?: ["S7"], transferMinutes?: 3 }],
+//     hours?: { from: "05:00", to: "12:00" } }
 //
 // Direction is never configured. For each leg the app loads departures at `from`
 // and arrivals at `to`; a trip that appears in both, arriving after it departs,
@@ -120,6 +121,82 @@ export function detectStartLeg(journey, position, stops) {
     if (near && (!best || near.meters < best.meters)) best = { index, meters: near.meters };
   });
   return best;
+}
+
+/** "5:30" -> 330 minutes after midnight, or null when it is not a time. */
+function clockMinutes(text) {
+  const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(text ?? "");
+  return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+}
+
+/** Is `minutes` (after midnight) within a journey's `hours`? They may pass midnight. */
+export function inHours(hours, minutes) {
+  const from = clockMinutes(hours?.from);
+  const to = clockMinutes(hours?.to);
+  if (from == null || to == null) return false;
+  return from <= to ? minutes >= from && minutes < to : minutes >= from || minutes < to;
+}
+
+// Stops of one interchange (train station and the tram stop outside) are this close.
+const INTERCHANGE_M = 600;
+// Journeys whose nearest stops differ by less than this tie: keep the current one.
+const JOURNEY_TIE_M = 300;
+// Further than this from its first stop, a journey is not counted as started.
+const START_MAX_M = 2500;
+// A trip in progress is forgotten after this long.
+export const TRIP_MAX_MS = 3 * 3600_000;
+
+/** At the journey's last stop, rather than at one where it boards? */
+export function hasArrived(journey, position, stops) {
+  const end = position && nearestStop(position, journey.legs.at(-1).to, stops);
+  if (!end || end.meters > INTERCHANGE_M) return false;
+  const board = detectStartLeg(journey, position, stops);
+  return !board || end.meters < board.meters;
+}
+
+/**
+ * Which journey to show at `position`. Location cannot tell the direction at a stop
+ * where you change, as the way there and the way back both pass it. So, in order:
+ *
+ * 1. the trip in progress (`trip`: { id, at }), until it arrives, expires, or you are
+ *    at the start of another journey and away from this one;
+ * 2. where you change, the journey whose `hours` include `minutes` (after midnight),
+ *    or else one without hours rather than one outside its hours;
+ * 3. the journey with the nearest boarding stop; near ties keep `currentId`.
+ *
+ * Returns { id, remember } or null when no stop positions are known. `remember` says
+ * the choice is sure enough to save as the trip in progress, starting now.
+ */
+export function pickJourney({ journeys, position, stops, now, minutes, currentId = null, trip = null }) {
+  const ranked = journeys
+    .map((j) => ({ j, near: detectStartLeg(j, position, stops) }))
+    .filter((r) => r.near)
+    .sort((a, b) => a.near.meters - b.near.meters);
+  if (!ranked.length) return null;
+  const atStart = (r) => r.near.index === 0 && r.near.meters <= START_MAX_M;
+  const [best] = ranked;
+
+  const going = trip && now - trip.at < TRIP_MAX_MS ? ranked.find((r) => r.j.id === trip.id) : null;
+  if (going && !hasArrived(going.j, position, stops)) {
+    const elsewhere =
+      going.near.meters > INTERCHANGE_M && ranked.some((r) => r !== going && r.near.index === 0 && r.near.meters <= INTERCHANGE_M);
+    if (!elsewhere) return { id: going.j.id, remember: atStart(going) };
+  }
+
+  if (best.near.index > 0) {
+    const changing = ranked.filter((r) => r.near.index > 0 && r.near.meters - best.near.meters <= INTERCHANGE_M);
+    const active = changing.filter((r) => inHours(r.j.hours, minutes));
+    const open = changing.filter((r) => !r.j.hours);
+    const fit = active.length ? active : open;
+    if (fit.length && fit.length < changing.length) {
+      const pick = fit.find((r) => r.j.id === currentId) ?? fit[0];
+      return { id: pick.j.id, remember: active.length > 0 };
+    }
+  }
+
+  const tied = ranked.filter((r) => r.near.meters - best.near.meters < JOURNEY_TIE_M);
+  const pick = tied.find((r) => r.j.id === currentId) ?? best;
+  return { id: pick.j.id, remember: atStart(pick) };
 }
 
 function transferMinutes(leg, fromStop, toStop, walking) {
@@ -269,6 +346,7 @@ export function boardNames(journey, startLeg = 0) {
 /** Validate a journeys config; returns a list of human-readable problems. */
 // English messages for validateJourneys when no translator is given (tests, tools).
 const VALIDATION_EN = {
+  "val.hours": "{where}: usual hours need two different times, e.g. 05:00 and 12:00.",
   "val.none": "Add at least one journey.",
   "val.journey": "Journey {n}",
   "val.leg": "{where}, leg {n}",
@@ -296,6 +374,10 @@ export function validateJourneys(journeys, tr = englishValidation) {
     else if (ids.has(j.id)) problems.push(tr("val.dupId", { where, id: j.id }));
     ids.add(j.id);
     if (!j.name) problems.push(tr("val.noName", { where }));
+    if (j.hours != null) {
+      const [from, to] = [clockMinutes(j.hours.from), clockMinutes(j.hours.to)];
+      if (from == null || to == null || from === to) problems.push(tr("val.hours", { where }));
+    }
     if (!Array.isArray(j.legs) || j.legs.length === 0) return problems.push(tr("val.noLegs", { where }));
     j.legs.forEach((leg, li) => {
       const lw = tr("val.leg", { where, n: li + 1 });

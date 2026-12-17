@@ -44,6 +44,16 @@ export function createEditor(root, { near = () => null, distance = null } = {}) 
     </div>`;
   };
 
+  // Only journeys with a change need hours: at the first stop the location is enough.
+  const hoursInputs = (j) => {
+    const time = (field, key) =>
+      `<input type="time" data-field="${field}" value="${esc(String(j.hours?.[key] ?? "").padStart(5, "0").replace(/^0+$/, ""))}" aria-label="${esc(t(key === "from" ? "ed.hoursFrom" : "ed.hoursTo"))}">`;
+    return `<div class="je-hours">
+          <span class="je-label">${esc(t("ed.hours"))}</span>
+          ${time("hoursFrom", "from")}<span aria-hidden="true">–</span>${time("hoursTo", "to")}
+        </div>`;
+  };
+
   function render() {
     root.innerHTML = `${draft
       .map(
@@ -68,6 +78,7 @@ export function createEditor(root, { near = () => null, distance = null } = {}) 
           </li>`,
           )
           .join("")}</ol>
+        ${j.legs.length > 1 ? hoursInputs(j) : ""}
         <div class="je-actions">
           <button type="button" class="text-btn" data-act="add-leg">${icon("plus")} ${esc(t("ed.addLeg"))}</button>
           <button type="button" class="text-btn" data-act="reverse">${icon("arrow-left-right")} ${esc(t("ed.addBack"))}</button>
@@ -134,7 +145,11 @@ export function createEditor(root, { near = () => null, distance = null } = {}) 
     const { j, k } = where(input);
     const field = input.dataset.field;
     if (field === "name") draft[j].name = input.value;
-    else if (field === "routes") {
+    else if (field === "hoursFrom" || field === "hoursTo") {
+      const hours = { from: "", to: "", ...draft[j].hours, [field === "hoursFrom" ? "from" : "to"]: input.value };
+      if (hours.from || hours.to) draft[j].hours = hours;
+      else delete draft[j].hours;
+    } else if (field === "routes") {
       const routes = parseRoutes(input.value);
       if (routes) draft[j].legs[k].routes = routes;
       else delete draft[j].legs[k].routes;
