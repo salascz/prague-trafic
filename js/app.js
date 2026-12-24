@@ -641,7 +641,7 @@ function tripHtml(plan, index, now, vehicleByTrip) {
       <div class="trip-head">
         <div>
           <div class="eyebrow" data-countdown-label></div>
-          <div class="countdown" data-countdown></div>
+          <div class="countdown" data-countdown aria-live="off"></div>
           <div class="hint">${hint}</div>
         </div>
         ${it.arrivalAt ? `<div class="summary"><div class="eyebrow">${t("arrive")}</div><div class="arr">${fmtTime(it.arrivalAt)}</div>${duration != null ? `<div class="dur">${duration} min</div>` : ""}</div>` : ""}

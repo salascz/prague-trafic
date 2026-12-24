@@ -48,21 +48,34 @@ function tooMany(retryAfterSec) {
   blockedUntil = now + Math.max(backoff, retryAfterSec || 0) * 1000;
 }
 
-async function paced(url, init) {
+// A stalled connection (a train in a tunnel) would otherwise block refreshing until the
+// browser gives up, which takes a minute or more.
+const TIMEOUT_MS = 20_000;
+
+/** Fetch JSON within the limits above: { ok, status, data }, `data` only when ok. */
+async function paced(url, { apiKey, signal, timeoutMs = TIMEOUT_MS }) {
   if (rateLimitedUntil()) throw new ApiError("rateLimited", 429);
   if (active >= MAX_PARALLEL) await new Promise((resolve) => queue.push(resolve));
   active++;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(new DOMException("No answer in time", "TimeoutError")), timeoutMs);
+  const cancel = () => ctl.abort(signal.reason);
+  if (signal?.aborted) cancel();
+  signal?.addEventListener("abort", cancel);
   try {
     if (rateLimitedUntil()) throw new ApiError("rateLimited", 429);
     sent++;
-    const res = await fetch(url, init);
+    const res = await fetch(url, { headers: { "X-Access-Token": apiKey, Accept: "application/json" }, signal: ctl.signal });
     if (res.status === 429) {
       tooMany(Number(res.headers?.get?.("Retry-After")));
       throw new ApiError("rateLimited", 429);
     }
     if (res.ok) strikes = 0;
-    return res;
+    // Read here, so that the timeout also covers a body that stops half way.
+    return { ok: res.ok, status: res.status, data: res.ok ? await res.json() : null };
   } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
     active--;
     queue.shift()?.();
   }
@@ -87,14 +100,11 @@ export function boardUrl(names, mode, { minutesAfter = 90, limit = PAGE_SIZE, of
 }
 
 /** Load the departure ("departures") or arrival ("arrivals") board for stops by name. */
-export async function fetchBoard(names, mode, { apiKey, signal, ...opts }) {
+export async function fetchBoard(names, mode, { apiKey, signal, timeoutMs, ...opts }) {
   if (!apiKey) throw new ApiError("noKey", 401);
   let res;
   try {
-    res = await paced(boardUrl(names, mode, opts), {
-      headers: { "X-Access-Token": apiKey, Accept: "application/json" },
-      signal,
-    });
+    res = await paced(boardUrl(names, mode, opts), { apiKey, signal, timeoutMs });
   } catch (e) {
     if (e.name === "AbortError" || e instanceof ApiError) throw e;
     throw new ApiError("network", 0);
@@ -102,7 +112,7 @@ export async function fetchBoard(names, mode, { apiKey, signal, ...opts }) {
   if (res.status === 401 || res.status === 403) throw new ApiError("keyRejected", res.status);
   if (res.status === 404) throw new ApiError("noStop", 404, { names: names.join(", ") });
   if (!res.ok) throw new ApiError("service", res.status, { status: res.status });
-  return res.json();
+  return res.data;
 }
 
 /** One stop name's whole board: pages of PAGE_SIZE until a short page. */
@@ -144,13 +154,13 @@ export async function fetchVehicles(routes, boundingBox, { apiKey, signal }) {
   if (boundingBox) params.set("boundingBox", boundingBox);
   let res;
   try {
-    res = await paced(`${VEHICLES}?${params}`, { headers: { "X-Access-Token": apiKey, Accept: "application/json" }, signal });
+    res = await paced(`${VEHICLES}?${params}`, { apiKey, signal });
   } catch (e) {
     if (e.name === "AbortError" || e instanceof ApiError) throw e;
     throw new ApiError("vehNetwork", 0);
   }
   if (!res.ok) throw new ApiError("vehUnavailable", res.status, { status: res.status });
-  return res.json();
+  return res.data;
 }
 
 /** Details of one vehicle: descriptor, stop times with live predictions, route shape. */
@@ -160,15 +170,12 @@ export async function fetchVehicleDetail(vehicleId, { apiKey, signal }) {
   for (const s of ["info", "stop_times", "shapes", "vehicle_descriptor"]) params.append("scopes", s);
   let res;
   try {
-    res = await paced(`${VEHICLES}/${encodeURIComponent(vehicleId)}?${params}`, {
-      headers: { "X-Access-Token": apiKey, Accept: "application/json" },
-      signal,
-    });
+    res = await paced(`${VEHICLES}/${encodeURIComponent(vehicleId)}?${params}`, { apiKey, signal });
   } catch (e) {
     if (e.name === "AbortError" || e instanceof ApiError) throw e;
     throw new ApiError("detailNetwork", 0);
   }
   if (res.status === 404) throw new ApiError("vehGone", 404);
   if (!res.ok) throw new ApiError("detailUnavailable", res.status, { status: res.status });
-  return res.json();
+  return res.data;
 }
